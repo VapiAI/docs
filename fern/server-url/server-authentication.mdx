@@ -411,15 +411,21 @@ For webhooks sent to a server URL supplied in the API request, Vapi also strips 
 These rules apply to every organization, whatever its creation date. A small number of organizations get extra time and are notified directly. Until then, Vapi still includes their credential with subsystem server URLs supplied in the request.
 </Note>
 
-Tools, knowledge bases, custom voices, handoff and transfer destinations, and custom endpointing providers each carry their own `server` block. These requests go to that block's URL, not to your assistant's webhook URL:
+When a request supplies the server configuration for a tool, knowledge base, custom voice, handoff or transfer destination, or custom endpointing provider, Vapi no longer attaches your org credential to the requests that configuration sends. Tools, knowledge bases, custom voices, destinations, and endpointing providers each carry their own `server` block, so these requests go to that block's URL, not to your assistant's webhook URL.
+
+Seven webhook message types can use one of these servers:
 
 - `tool-calls` and `function-call`, to the tool's server
 - `knowledge-base-request`, to the knowledge base's server
 - `voice-request`, to the custom voice's server
 - `handoff-destination-request` and `transfer-destination-request`, to the destination's server
 - `call.endpointing.request`, to the endpointing provider's server
-- `apiRequest` tool requests, to the tool's URL
-- MCP tool calls, to the MCP server's URL
+
+Three kinds of direct request resolve their authentication themselves:
+
+- `apiRequest` tool requests, to the tool's top-level `url` (authenticated by its `headers` and `credentialId`)
+- Model Context Protocol (MCP) tool calls, to the MCP server's URL. This covers tool execution only; the initial tool discovery request isn't covered yet and ships separately.
+- Custom voice requests for the greeting and `say`
 
 This applies when a transient assistant or `assistantOverrides` sets a `url` or `credentialId` on any of these server blocks, or sets the assistant's webhook URL. Overrides that set only `variableValues`, or only a `secret` or `headers` with no `url`, don't trigger it.
 
@@ -439,8 +445,27 @@ On a withheld request:
 This applies to calls, chats, and sessions. For chats and sessions, a session created with this behavior keeps it on every later turn, including handoffs. A session created before this change isn't marked retroactively. For a squad session, Vapi re-checks each stored member on resume, so a stored member you didn't override keeps its credentials. To get a clean session from stored configuration, create a new one; see [Session management](/chat/session-management).
 
 <Warning>
-Supplying one tool, voice, or knowledge base through `assistantOverrides` also withholds your org credential from the saved assistant's own tools, voice, and knowledge base. Put authentication for those endpoints in their `server.headers`, or move the override onto a saved assistant.
+Supplying one tool, voice, or knowledge base through `assistantOverrides` also withholds your org credential from the stored assistant's own tools, voice, and knowledge base.
 </Warning>
+
+For example, this request starts a call with a stored assistant and appends one inline tool with its own server. Vapi now sends the stored assistant's existing tool requests without your org credential:
+
+```json
+{
+  "assistantId": "YOUR_ASSISTANT_ID",
+  "assistantOverrides": {
+    "tools:append": [
+      {
+        "type": "function",
+        "function": { "name": "lookup_order" },
+        "server": { "url": "https://api.example.com/lookup-order" }
+      }
+    ]
+  }
+}
+```
+
+To keep your org credential on these requests, store the server configuration on the assistant or tool, then reference the stored resource and don't send the `server` block back in an override. Attach a stored tool by ID in `model.toolIds`. If you authenticate an endpoint yourself instead, put the credential on the field for that resource: `headers` on an `apiRequest` tool, or `server.headers` where the resource has a `server` block.
 
 #### Confirming a withheld send in your logs
 
