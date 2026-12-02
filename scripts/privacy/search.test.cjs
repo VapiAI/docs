@@ -6,8 +6,32 @@ const path = require('node:path');
 const file = path.join(__dirname, '../../fern/assets/privacy-search.js');
 const source = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
 const search = 'https://p6vyurbgg0-dsn.algolia.net/1/indexes/*/queries';
+const searchToken = 'anonymous-12345678-1234-1234-1234-123456789abc';
+const queryID = '0123456789abcdef0123456789abcdef';
+const scopedKey = Buffer.from('a'.repeat(64) + new URLSearchParams({
+  filters: 'domain:docs.vapi.ai AND authed:false AND NOT type:navigation',
+  restrictIndices: 'fern_docs_search',
+  validUntil: '9999999999'
+})).toString('base64');
+function authorized(url, apiKey = scopedKey) {
+  const endpoint = new URL(url);
+  endpoint.searchParams.set('x-algolia-application-id', 'P6VYURBGG0');
+  endpoint.searchParams.set('x-algolia-api-key', apiKey);
+  return endpoint.href;
+}
+const insights = authorized('https://insights.algolia.io/1/events');
+const inputQuery = (query = 'voice', overrides = {}) => JSON.stringify({ requests: [{
+  indexName: 'fern_docs_search', query, analytics: true, clickAnalytics: true,
+  userToken: searchToken, analyticsTags: ['search-v2-dialog'], ...overrides
+}] });
+const resultClick = (options = {}) => JSON.stringify({ events: [{
+  eventType: 'click', eventName: 'search-result-clicked', index: 'fern_docs_search',
+  queryID, objectIDs: ['voice-page'], positions: [1], userToken: searchToken, ...options
+}] });
 function browser({ unavailableStorage = false } = {}) {
   const sent = [];
+  const listeners = {};
+  let response = { results: [] };
   class Storage {
     constructor() { this.data = new Map([['algolia-user-token', 'old-user'], ['AlgoliaObjectQueryCache', '{}'], ['algolia-client-js-hosts', 'healthy'], ['ordinary', 'keep']]); }
     getItem(k) { return this.data.get(String(k)) ?? null; }
@@ -18,20 +42,43 @@ function browser({ unavailableStorage = false } = {}) {
     open(method, url) { this.url = url; this.readyState = 1; }
     setRequestHeader(name, value) { (this.headers ||= {})[name] = value; }
     send(body) { sent.push({ type: 'xhr', url: this.url, body, headers: this.headers }); }
+    complete(value) {
+      this.responseText = JSON.stringify(value);
+      this.status = 200;
+      this.readyState = 4;
+      this.dispatchEvent(new Event('readystatechange'));
+    }
     abort() { this.readyState = 0; }
     dispatchEvent(event) { this['on' + event.type]?.(event); return super.dispatchEvent(event); }
   }
-  class Document {}
+  class Document {
+    addEventListener(type, listener) { listeners[type] = listener; }
+  }
   let cookie = '_ALGOLIA=old-user; ordinary=keep';
   Object.defineProperty(Document.prototype, 'cookie', { configurable: true, get: () => cookie, set: value => { if (value.startsWith('_ALGOLIA=')) cookie = cookie.split('; ').filter(v => !v.startsWith('_ALGOLIA=')).join('; '); } });
   const document = new Document();
   const navigator = { sendBeacon: (...args) => { sent.push({ type: 'beacon', args }); return true; } };
-  const window = { location: new URL('https://docs.vapi.ai/overview'), localStorage: new Storage(), sessionStorage: new Storage(), fetch: async (input, init) => { const req = new Request(input, init); sent.push({ type: 'fetch', url: req.url, body: await req.text(), headers: req.headers, signal: req.signal }); return new Response('{"results":[]}'); } };
+  const window = { location: new URL('https://docs.vapi.ai/overview'), localStorage: new Storage(), sessionStorage: new Storage(), fetch: async (input, init) => { const req = new Request(input, init); sent.push({ type: 'fetch', url: req.url, body: await req.text(), headers: req.headers, signal: req.signal }); return Response.json(response); } };
+  window.addEventListener = (type, listener) => { listeners[type] = listener; };
   if (unavailableStorage) for (const name of ['localStorage', 'sessionStorage']) Object.defineProperty(window, name, { get() { throw new Error('unavailable'); } });
   Object.assign(window, { navigator, document });
-  const context = vm.createContext({ window, navigator, document, Document, Storage, XMLHttpRequest: XHR, URL, URLSearchParams, Request, Response, Headers, Event, setTimeout });
+  const context = vm.createContext({ window, navigator, document, Document, Storage, XMLHttpRequest: XHR, URL, URLSearchParams, Request, Response, Headers, Event, atob, clearTimeout, setTimeout: (fn, delay) => {
+    const timer = setTimeout(fn, delay);
+    return delay >= 5000 ? timer.unref() : timer;
+  } });
   vm.runInContext(source, context);
-  return { window, document, navigator, XHR, sent, context };
+  return {
+    window, document, navigator, XHR, sent, context,
+    consent(analytics, ready = true) {
+      window.vapiDocsConsent = { getSnapshot: () => ({ ready, analytics }) };
+      listeners['fern-analytics-consent']();
+    },
+    input(value, isTrusted = true) { listeners.input({ target: { value, isConnected: true, matches: () => true }, isTrusted }); },
+    pick(path = '/support') {
+      listeners.click({ target: { closest: () => ({ matches: () => true, getAttribute: () => path }) }, isTrusted: true, type: 'click' });
+    },
+    response(value) { response = value; }
+  };
 }
 test('native XHR search keeps ranking/auth inputs and disables every optional query identity', () => {
   const b = browser();
@@ -62,11 +109,11 @@ test('fetch supports Request/init and retry hosts, and fails closed for unknown 
   await assert.rejects(b.window.fetch(search, { method: 'POST', body: 'unrecognized' }));
   assert.equal(b.sent.length, 1);
 });
-test('Insights beacon/fetch/XHR settle successfully without initiation, even after regrant', async () => {
+test('unattributed Insights beacon/fetch/XHR settle successfully without initiation, even after grant', async () => {
   const b = browser();
   const endpoint = 'https://insights.algolia.io/1/events';
   for (const analytics of [false, true]) {
-    b.window.vapiDocsConsent = { getSnapshot: () => ({ ready: true, analytics }) };
+    b.consent(analytics);
     assert.equal(b.navigator.sendBeacon(endpoint, '{}'), true);
     const response = await b.window.fetch(endpoint, { method: 'POST', body: '{}' });
     assert.equal(response.status, 200);
@@ -158,4 +205,136 @@ test('unavailable storage does not prevent transport enforcement; duplicate eval
   const fetch = b.window.fetch; vm.runInContext(source, b.context); assert.equal(b.window.fetch, fetch);
   await b.window.fetch(search, { method: 'POST', body: '{"requests":[{"userToken":"remove"}]}' });
   assert.equal(JSON.parse(b.sent[0].body).requests[0].analytics, false);
+});
+
+test('only a fresh trusted input can enable an anonymous native search after late consent', async () => {
+  const b = browser();
+  const url = authorized(search);
+  b.consent(true, false);
+  b.input('voice');
+  b.consent(true);
+  const xhr = new b.XHR();
+  xhr.open('POST', url);
+  b.input('voice');
+  xhr.send(inputQuery());
+  await b.window.fetch(url, { method: 'POST', body: inputQuery('different') });
+  b.input('voice', false);
+  await b.window.fetch(url, { method: 'POST', body: inputQuery() });
+  b.input('voice');
+  await b.window.fetch(url, {
+    method: 'POST', body: inputQuery(),
+    headers: { 'X-Algolia-User-Token': 'unapproved-header', 'X-Algolia-API-Key': 'preserved' }
+  });
+  await b.window.fetch(url, {
+    method: 'POST', body: inputQuery('voice', { authenticatedUserToken: 'person@example.test' }),
+    headers: { 'X-Algolia-User-Token': 'unapproved-header' }
+  });
+  for (const call of b.sent.slice(0, -1)) {
+    const query = JSON.parse(call.body).requests[0];
+    assert.equal(query.analytics, false);
+    assert.equal(query.clickAnalytics, false);
+    assert.equal(query.userToken, undefined);
+  }
+  const last = b.sent.at(-1);
+  assert.deepEqual(JSON.parse(last.body), JSON.parse(inputQuery()));
+  assert.equal(last.headers.get('X-Algolia-User-Token'), null);
+  assert.equal(b.sent.at(-2).headers.get('X-Algolia-API-Key'), 'preserved');
+});
+
+test('unknown or authenticated scoped keys retain search access with optional features denied', async () => {
+  const b = browser();
+  b.consent(true);
+  b.input('voice');
+  const rolesKey = Buffer.from('b'.repeat(64) + new URLSearchParams({
+    filters: 'domain:docs.vapi.ai AND (authed:false OR roles:member)',
+    restrictIndices: 'fern_docs_search',
+    validUntil: '9999999999', userToken: 'member'
+  })).toString('base64');
+  for (const key of [rolesKey, 'unrecognized-key']) {
+    await b.window.fetch(authorized(search, key), {
+      method: 'POST', headers: { Authorization: 'Bearer necessary' }, body: inputQuery()
+    });
+    const call = b.sent.at(-1);
+    assert.equal(new URL(call.url).searchParams.get('x-algolia-api-key'), key);
+    assert.equal(call.headers.get('authorization'), 'Bearer necessary');
+    assert.deepEqual(JSON.parse(call.body).requests[0], {
+      indexName: 'fern_docs_search', query: 'voice', analytics: false, clickAnalytics: false
+    });
+  }
+});
+
+test('an Insights click must match a verified current result and a trusted selection', async () => {
+  const b = browser();
+  const response = { results: [{ query: 'voice', queryID, hits: [{ objectID: 'voice-page', pathname: '/support' }] }] };
+  b.consent(false);
+  const denied = new b.XHR();
+  denied.open('POST', authorized(search));
+  b.input('voice');
+  denied.send(inputQuery());
+  b.consent(true);
+  denied.complete(response);
+  b.pick();
+  b.navigator.sendBeacon(insights, resultClick());
+  assert.equal(b.sent.length, 1);
+  b.input('voice');
+  const allowed = new b.XHR();
+  allowed.open('POST', authorized(search));
+  allowed.send(inputQuery());
+  allowed.complete(response);
+
+  b.navigator.sendBeacon(insights, resultClick({ positions: [2] }));
+  b.pick('/other');
+  b.navigator.sendBeacon(insights, resultClick());
+  assert.equal(b.sent.length, 2);
+  b.pick();
+  const caches = b.window.localStorage;
+  const validCache = JSON.stringify({ 'fern_docs_search_voice-page': [queryID, Date.now()] });
+  caches.setItem('AlgoliaObjectQueryCache', validCache);
+  assert.equal(caches.getItem('AlgoliaObjectQueryCache'), validCache);
+  b.navigator.sendBeacon(insights, resultClick({ authenticatedUserToken: 'account' }));
+  const xhr = new b.XHR();
+  xhr.open('POST', insights);
+  xhr.setRequestHeader('X-Algolia-UserToken', 'account');
+  xhr.send(resultClick());
+  await b.window.fetch(insights, { method: 'POST', body: resultClick() });
+  assert.deepEqual(b.sent.slice(2).map(call => call.type), ['beacon', 'xhr', 'fetch']);
+  assert.deepEqual(JSON.parse(b.sent[2].args[1]), JSON.parse(resultClick()));
+  assert.equal(b.sent[3].headers?.['X-Algolia-UserToken'], undefined);
+  assert.deepEqual(JSON.parse(b.sent[4].body), JSON.parse(resultClick()));
+  b.input('next');
+  b.pick();
+  b.navigator.sendBeacon(insights, resultClick());
+  assert.equal(b.sent.length, 5);
+  assert.equal(caches.getItem('AlgoliaObjectQueryCache'), null);
+});
+
+test('withdrawal rejects asynchronously read search/Insights and a pending response, including on regrant', async () => {
+  const b = browser();
+  b.consent(true);
+  b.input('voice');
+  const caches = b.window.localStorage;
+  caches.setItem('algolia-user-token', JSON.stringify(searchToken));
+  assert.equal(caches.getItem('algolia-user-token'), JSON.stringify(searchToken));
+  caches.setItem('algolia-user-token', JSON.stringify('somebody@example.test'));
+  assert.equal(caches.getItem('algolia-user-token'), JSON.stringify(searchToken));
+  const queries = { results: [{ query: 'voice', queryID, hits: [{ objectID: 'voice-page', pathname: '/support' }] }] };
+  b.response(queries);
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  const xhr = new b.XHR();
+  xhr.open('POST', authorized(search));
+  xhr.send(inputQuery());
+  b.pick();
+  const click = b.window.fetch(insights, { method: 'POST', body: resultClick() });
+  const searchRequest = b.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  b.consent(false);
+  b.consent(true);
+  xhr.complete(queries);
+  assert.equal((await click).status, 200);
+  await searchRequest;
+  b.pick();
+  b.navigator.sendBeacon(insights, resultClick());
+  assert.equal(b.sent.length, 3);
+  assert.equal(JSON.parse(b.sent[2].body).requests[0].analytics, false);
+  assert.equal(caches.getItem('algolia-user-token'), null);
+  assert.equal(caches.getItem('algolia-client-js-hosts'), 'healthy');
 });

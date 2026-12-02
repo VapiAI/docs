@@ -16,7 +16,7 @@ cannot undo a pending restriction before save. Future asynchronous optional inte
 snapshot generation with the current generation before startup/send; never
 queue/replay denied events. Integrations without verified stop behavior stay off.
 
-Fern 5.169.0's CLI schema documents `settings.require-analytics-consent` and
+Fern 5.216.0's CLI schema documents `settings.require-analytics-consent` and
 `window.fernAnalyticsConsent` followed by `window.dispatchEvent(new
 Event('fern-analytics-consent'))`. The bridge writes the property before the
 event. Initial/late grants activate collection; withdrawal sets false immediately
@@ -42,29 +42,35 @@ configuration were removed. Native ungated GA4 was removed. GTM-MWQNDPQ2 and
 unverified optional integrations remain disabled even after Accept All. Requested
 subscription delivery and the existing disabled voice-widget flag are preserved.
 
-`privacy-search.js` runs before the other local scripts and keeps Algolia optional
-analytics off for everyone, including after Accept All/regrant. Necessary search
-continues: the audited `P6VYURBGG0` search/retry hosts receive `analytics:false` and
-`clickAnalytics:false`, without `userToken`, `authenticatedUserToken`, or
-`analyticsTags` in URL, JSON query objects, or encoded query parameters. Query,
-filter, ranking, language, authorization, and scoped API keys are retained.
-Unknown bodies on these search endpoints fail locally instead of forwarding an
-unverified encoding. Insights `/1/events` on `insights.algolia.io` and its audited
-`us`/`de` regional hosts settles locally across beacon, fetch and XHR; beacon reports
-success to prevent the SDK's fallback send. Existing and future `algolia-user-token`,
-`AlgoliaObjectQueryCache` storage and `_ALGOLIA` cookies are suppressed. Necessary
-`algolia-client-js-*` host availability storage is preserved. The exact same-origin
-`/api/fern-docs/search/v2/key` request omits `X-User-Token`; authentication is preserved.
-The adapter does not decode or modify signed scoped keys. Anonymous observed keys
-had no embedded identity restriction; authenticated fallback restrictions still
-require hosted verification and cannot be removed by changing signed credentials.
+`privacy-search.js` checks the effective Analytics snapshot before dispatch.
+Eligible query analytics uses the native flat JSON multiquery POST from a fresh,
+trusted edit in the Fern search dialog. The signed key must carry the observed
+anonymous public scope for `docs.vapi.ai` and `fern_docs_search`. The adapter
+reads the scope for this check and leaves the signed key intact. It preserves
+native analytics flags, tags and the anonymous SDK token for eligible queries.
+Delayed work from before consent, programmatic or history searches, unknown
+credential scopes and other supported search encodings run with both flags
+disabled. Necessary search keeps its query, filters, ranking, language,
+authorization, signed key and `algolia-client-js-*` host cache. The exact
+same-origin `/api/fern-docs/search/v2/key` continues to omit `X-User-Token`.
+Unsupported search body encodings fail locally.
 
-This is a scoped compatibility adapter for Fern's audited Algolia lite 5.49.1 /
-Insights transport and Storage-method/cookie contracts, not a generic browser
-privacy layer. On every Fern upgrade verify the generated bundle's app ID, retry
-hosts, endpoints, payload encodings, cookie/storage access, early script order,
-SDK completion/fallback behavior and real search results/click navigation. Do not
-enable other search analytics transports without this audit.
+Insights accepts only a native result click from a trusted pointer or keyboard
+selection with the matching query ID, result path, object ID, position and
+anonymous token. The query ID must come from an eligible response. The adapter
+settles other Insights attempts locally through beacon, fetch or XHR and
+suppresses authenticated event identifiers. The SDK's click-query cache only
+accepts matching entries during a trusted selection. The audited
+`algolia-user-token` storage key only accepts anonymous-format values under
+Analytics consent. Startup clears older values, and withdrawal clears both keys
+and in-memory eligibility immediately. Regrant after withdrawal requires a full
+reload. The native client defaults to in-memory Insights identity and
+`_ALGOLIA` cookies remain suppressed.
+
+On every Fern upgrade, recheck the native selectors, app ID, retry hosts, key
+scope, endpoints, authentication, request encodings, query IDs, storage, startup
+order and fallback behavior. Authenticated search and live Osano/Algolia
+acceptance remain part of the hosted verification. [PRO-4285](https://linear.app/vapi/issue/PRO-4285)
 
 ## Validation
 
@@ -83,11 +89,15 @@ The browser command starts a local Fern docs preview on ports 3212/3213 using
 `DOCS_CONSENT_URL=http://localhost:3212` with an existing local preview. Browser
 coverage includes denied/unresolved storage and request initiation, late/initial
 acceptance, withdrawal/reload, delayed SDK import, GPC, API headers, navigation,
-search dialog availability, and a requested subscription against an exactly
-intercepted endpoint. API-header tests use exactly intercepted synthetic paths;
+native search results and pointer or keyboard selection, and a requested
+subscription against an exactly intercepted endpoint. API-header tests use
+exactly intercepted synthetic paths;
 they never exercise a call, payment, or account change. Local preview omits API
 reference generation (`--skip-api`); full playground/auth/credential behavior and
 search backend results require release preview verification.
+The native search fixture enables the generated island's hosted key path, then
+intercepts the key, facet, search and Insights requests. No fixture analytics
+reach Algolia.
 
 Osano decisions and collection responses are fixtures; actual generated Fern
 HTML, consent runtime, bundled SDK and custom scripts run in Chromium. All request

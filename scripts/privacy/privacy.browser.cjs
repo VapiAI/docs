@@ -70,7 +70,7 @@ async function storage(page) {
   }));
 }
 
-test('generated search adapter preserves search responses and auth while optional Algolia transport/storage stays off', async ({ page }) => {
+test('generated search adapter preserves search responses and auth for unattributed requests', async ({ page }) => {
   const calls = [];
   const endpoint = 'https://p6vyurbgg0-dsn.algolia.net/1/indexes/*/queries';
   await page.addInitScript(() => {
@@ -126,6 +126,109 @@ test('generated search adapter preserves search responses and auth while optiona
     for (const key of ['userToken', 'authenticatedUserToken', 'analyticsTags']) expect(params.has(key)).toBe(false);
   }
   expect(requestEvidence.get(page).filter(item => item.url && new URL(item.url).hostname === 'insights.algolia.io')).toEqual([]);
+});
+
+test('native Fern search collects fresh consented queries and matching selections; withdrawal preserves search', async ({ page }) => {
+  const requests = [];
+  const clicks = [];
+  const apiKey = Buffer.from('a'.repeat(64) + new URLSearchParams({
+    filters: 'domain:docs.vapi.ai AND authed:false AND NOT type:navigation',
+    restrictIndices: 'fern_docs_search',
+    validUntil: '9999999999'
+  })).toString('base64');
+  const origin = new URL(process.env.DOCS_CONSENT_URL || 'http://localhost:3212').origin;
+  // Local dev supplies a placeholder search key without calling the backend.
+  // Use the real generated island with the hosted key path enabled for fixtures.
+  await page.route(url => url.origin === origin && ['/', '/support'].includes(url.pathname), async route => {
+    const response = await route.fetch();
+    const html = await response.text();
+    expect(html).toContain('&quot;localDev&quot;:[0,true]');
+    await route.fulfill({ response, body: html.replace('&quot;localDev&quot;:[0,true]', '&quot;localDev&quot;:[0,false]') });
+  });
+  await page.route('**/api/fern-docs/search/v2/key*', async route => {
+    expect(route.request().headers()['x-user-token']).toBeUndefined();
+    await route.fulfill({ json: {
+      appId: 'P6VYURBGG0', apiKey, indexName: 'fern_docs_search',
+      generatedAt: Math.floor(Date.now() / 1000)
+    } });
+  });
+  await page.route('**/api/fern-docs/search/v2/facet*', route => route.fulfill({ json: {} }));
+  await page.route('https://p6vyurbgg0-dsn.algolia.net/1/indexes/**', async route => {
+    const request = route.request();
+    const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    expect(new URL(request.url()).searchParams.get('x-algolia-api-key')).toBe(apiKey);
+    const incoming = request.postDataJSON().requests;
+    requests.push(...incoming);
+    const results = incoming.map(item => {
+      const query = item.query || '';
+      const record = query ? [{
+        objectID: 'fixture-' + query, pathname: '/support', type: 'markdown', title: query,
+        breadcrumb: [{ title: query }]
+      }] : [];
+      const id = requests.length.toString(16).padStart(32, '0');
+      return {
+        index: 'fern_docs_search', query, hits: record, page: 0, hitsPerPage: 20, nbHits: record.length, nbPages: record.length,
+        processingTimeMS: 1, exhaustiveNbHits: true, params: '',
+        ...(item.clickAnalytics ? { queryID: id } : {})
+      };
+    });
+    await route.fulfill({ headers, json: { results } });
+  });
+  await page.route('https://insights.algolia.io/1/events**', async route => {
+    clicks.push(...route.request().postDataJSON().events);
+    await route.fulfill({ json: { status: 200, message: 'OK' }, headers: { 'Access-Control-Allow-Origin': '*' } });
+  });
+  await setup(page, categories());
+  async function openSearch() {
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    return page.getByTestId('search-input');
+  }
+  let search = await openSearch();
+  await search.fill('Denied before grant');
+  await save(page, categories('ACCEPT'));
+  const result = title => page.getByTestId('search-dialog').locator('a[data-cmdk-item]').filter({ hasText: title });
+  await expect(result('Denied before grant')).toBeVisible();
+  expect(requests.find(item => item.query === 'Denied before grant').analytics).toBe(false);
+  await result('Denied before grant').click();
+  await expect(page).toHaveURL(/\/support$/);
+  expect(clicks).toEqual([]);
+
+  search = await openSearch();
+  await search.fill('Fresh granted query');
+  await expect(result('Fresh granted query')).toBeVisible();
+  const allowed = requests.find(item => item.query === 'Fresh granted query');
+  expect(allowed).toMatchObject({ analytics: true, clickAnalytics: true });
+  expect(allowed.userToken).toMatch(/^anonymous-/);
+  expect(allowed.authenticatedUserToken).toBeUndefined();
+  await search.press('Enter');
+  await expect.poll(() => clicks.length).toBe(1);
+  expect(clicks[0]).toMatchObject({
+    eventType: 'click', eventName: 'search-result-clicked', userToken: allowed.userToken,
+    objectIDs: ['fixture-Fresh granted query'], positions: [1], algoliaSource: ['instantsearch']
+  });
+  await expect(page).toHaveURL(/\/support$/);
+  expect(await page.evaluate(() => localStorage.getItem('AlgoliaObjectQueryCache'))).toContain(clicks[0].queryID);
+
+  search = await openSearch();
+  await search.fill('Granted pointer selection');
+  await result('Granted pointer selection').click();
+  await expect.poll(() => clicks.length).toBe(2);
+  expect(clicks[1].objectIDs).toEqual(['fixture-Granted pointer selection']);
+
+  search = await openSearch();
+  await search.fill('Grant before withdrawal');
+  await expect(result('Grant before withdrawal')).toBeVisible();
+  await save(page, categories());
+  await result('Grant before withdrawal').click();
+  await expect(page).toHaveURL(/\/support$/);
+  await save(page, categories('ACCEPT'));
+  search = await openSearch();
+  await search.fill('Regranted without reload');
+  await expect(result('Regranted without reload')).toBeVisible();
+  expect(requests.find(item => item.query === 'Regranted without reload').analytics).toBe(false);
+  expect(clicks).toHaveLength(2);
+  expect(await page.evaluate(() => localStorage.getItem('AlgoliaObjectQueryCache'))).toBeNull();
 });
 
 test('unresolved and payload-less saved denial: no optional requests or storage; navigation/search stay available', async ({ page }) => {
