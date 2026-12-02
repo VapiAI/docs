@@ -1,0 +1,92 @@
+---
+title: Migrate from GPT-4.1 to 5.6 Terra or 6.1 Terra
+subtitle: The prompt habits that help 5.6 and 6.1 Terra, and the settings we recommend
+description: Move a Vapi assistant from GPT-4.1 to gpt-5.6-terra or gpt-6.1-terra with recommended settings, behavior differences, and prompt changes that helped.
+slug: migrating-from-gpt-4-1/gpt-4-1-to-gpt-5-6-and-gpt-6-1-terra
+---
+
+<Note>
+Last updated November 2026. This guidance will change as the models evolve, so check this page again before each migration.
+</Note>
+
+This page is a starting point. It covers the main patterns we saw when we tested 5.6 and 6.1 Terra against GPT-4.1 on several real assistants. Your assistant may behave differently in ways our tests didn't show, so test your own key scenarios before you switch.
+
+For our recommendation, see [Migrating from GPT-4.1](/migrating-from-gpt-4-1).
+
+## Recommended settings
+
+Set these fields inside your assistant's existing `model` object, and keep its other fields, such as `messages` and `tools`, as they are.
+
+```json
+{
+  "model": {
+    "provider": "openai",
+    "model": "gpt-6.1-terra",
+    "reasoningEffort": "low",
+    "serviceTier": "fast"
+  }
+}
+```
+
+For 5.6 Terra, set `model` to `gpt-5.6-terra` and keep the other settings the same.
+
+## Prompt habits
+
+We ran GPT-4.1, 5.6 Terra, and 6.1 Terra on the same simulated calls across several real assistants. These are tendencies, not things that happen on every call, ordered by how much they're likely to affect your calls. Each habit applies to both versions. Where one version needs something extra, it's noted under the advice.
+
+### Match names and triggers exactly
+
+- **What we saw:** Terra takes the prompt's names and trigger words more literally than GPT-4.1. When a rule switched languages only if the caller asked for Spanish, it could keep answering in English to a caller who simply spoke Spanish.
+- **For your prompt:** Describe triggers by meaning, for example "if the caller's first message is in Spanish or asks for Spanish", and check that every name in the prompt matches your configuration. This seemed to help in our tests for language switches.
+  - **On 6.1 Terra:** This extends to tool-result fields. It treated verified callers as unverified when the prompt checked a `verified` field and the tool returned `"state": "VERIFIED"`, so name each field exactly as the tool returns it, where the decision is made. This seemed to help in our tests.
+
+### Say where each closing step applies
+
+- **What we saw:** Terra handles closing steps written in one place, such as a closing question, a survey, or a link to send, differently from GPT-4.1, and the two versions go opposite ways. On 5.6 Terra, it can close the call at the end of a branch and skip them, while on 6.1 Terra it can apply them in every branch, even where they don't fit, such as a survey after a transfer.
+- **For your prompt:** Write each closing step once, say exactly where it applies and where it doesn't, and point the branches that use it there, for example "Then send the link and follow # Closing."
+  - **On 6.1 Terra:** Also tie the order to the end-call tool, for example "Call `end_call` only after the caller answers the survey question." This seemed to help in our tests.
+  - **On 5.6 Terra:** To help reduce this, you can replace each branch's "close the call", failures included, with a pointer like the one above.
+
+### Aim for good prompt coverage
+
+- **What we saw:** Neither version invents answers the way GPT-4.1 sometimes did. When the prompt doesn't cover a situation, Terra falls back on something safe instead: it can say it isn't sure, or reach for a person or a callback sooner than the call needed.
+- **For your prompt:** Aim for good coverage of the workflows a call can go down, writing what to say or do, for example "Asking to speed up a refund doesn't qualify: give the expected date." This seemed to help on 5.6 Terra in our tests.
+
+### Write complete tool descriptions
+
+- **What we saw:** Terra gives tool and parameter descriptions more weight than GPT-4.1 did.
+- **For your prompt:** Give every tool and parameter a complete description that agrees with the prompt, for example "The phone number from # Applicant on File, exactly as written there, including the leading +1." This seemed to help in our tests.
+  - **On 6.1 Terra:** It also weighs the text in tool results, and can read out a script a tool returns and then say the prompt's version too. Keep each script in one place, at a step every call passes, for example "Right after the name check, before any transfer, say the notice." This seemed to help in our tests.
+
+### Plan for tool failures
+
+- **What we saw:** Terra follows written steps strictly and in order, more than GPT-4.1, and keeps counted steps, such as "transfer on the third request", exactly.
+- **For your prompt:** Write a fallback line and next step for each tool failure that matters, for example "No payment was made. Would you like me to text you a secure link?" This seemed to help in our tests.
+
+### Plan for warmth
+
+- **What we saw:** Terra sounds plainer than GPT-4.1, with shorter turns and little enthusiasm or filler. It also follows rules that limit acknowledgments, where GPT-4.1 often ignored them.
+- **For your prompt:** Loosen or narrow rules that ban acknowledgments, and when the assistant can't do what was asked, have it explain why, offer one alternative, and say what happens next.
+
+### Attach only the tools you need
+
+- **What we saw:** Terra looks things up more than GPT-4.1, and can call attached tools the prompt never mentions.
+- **For your prompt:** Attach only the tools the assistant actually needs, for example detach a `finish` tool your prompt says never to call. This seemed to help in our tests.
+  - **On 6.1 Terra:** When you list questions that need no lookup, also name the ones that still do, for example "A PIN reset needs no lookup; card arrival still does." Without that, it can skip a lookup the caller needs. This seemed to help in our tests.
+
+### Mark lines that must be said exactly
+
+- **What we saw:** Terra says sample lines from the prompt word for word more often than GPT-4.1.
+- **For your prompt:** Mark lines that must be said exactly with "Say exactly:", and make sure no other rule contradicts or rewrites them. This seemed to help in our tests.
+  - **On 6.1 Terra:** Also exempt marked lines from general rules like numbers-as-words, which it can apply to a required script. For a line that should vary, describe it, don't quote it.
+
+### Write the next step after each answer
+
+- **What we saw:** Terra answers what the caller asked and then waits unless a step in the prompt says what comes next, where GPT-4.1 often offered the next step on its own.
+- **For your prompt:** Write the next step after each kind of answer and each tool result, for example "After a successful payment, ask whether there's anything else you can help with." This seemed to help in our tests.
+
+### Pair each line with its tool call
+
+- **What we saw:** Terra can call a tool without saying anything first, which the caller hears as silence. We rarely saw it claim an action that no tool confirmed.
+- **For your prompt:** Tie the line and the tool call together in one instruction, for example "Say 'Let me transfer you to billing.' and call `transfer_call` in the same response." This seemed to help in our tests.
+  - **On 5.6 Terra:** Also script the line before a call's first lookup, where it went silent most often.
