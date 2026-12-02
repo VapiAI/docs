@@ -57,10 +57,14 @@ Unsupported search body encodings fail locally.
 
 Insights accepts only a native result click from a trusted pointer or keyboard
 selection with the matching query ID, result path, object ID, position and
-anonymous token. The query ID must come from an eligible response. The adapter
-settles other Insights attempts locally through beacon, fetch or XHR and
-suppresses authenticated event identifiers. The SDK's click-query cache only
-accepts matching entries during a trusted selection. The audited
+anonymous token. The query ID must come from an eligible response that matches
+the current trusted edit. The adapter keeps the admitted query, ID and up to
+100 hit mappings per ID in memory for two minutes, capped at 16 query IDs. This
+allows a fresh edit to select a consented result from Fern's response cache. A
+response cached before consent remains unattributed when Fern reuses it after
+grant. Other Insights attempts settle locally through beacon, fetch or XHR.
+The adapter suppresses authenticated event identifiers. The SDK's click-query
+cache accepts entries only during a matching trusted selection. The audited
 `algolia-user-token` storage key only accepts anonymous-format values under
 Analytics consent. Startup clears older values, and withdrawal clears both keys
 and in-memory eligibility immediately. Regrant after withdrawal requires a full
@@ -69,8 +73,9 @@ reload. The native client defaults to in-memory Insights identity and
 
 On every Fern upgrade, recheck the native selectors, app ID, retry hosts, key
 scope, endpoints, authentication, request encodings, query IDs, storage, startup
-order and fallback behavior. Authenticated search and live Osano/Algolia
-acceptance remain part of the hosted verification. [PRO-4285](https://linear.app/vapi/issue/PRO-4285)
+order and fallback behavior. Hosted verification covers authenticated search,
+live provider acceptance, and whether Osano delivers a withdrawal to other open
+docs tabs. [PRO-4285](https://linear.app/vapi/issue/PRO-4285)
 
 ## Validation
 

@@ -190,6 +190,11 @@ test('native Fern search collects fresh consented queries and matching selection
   const result = title => page.getByTestId('search-dialog').locator('a[data-cmdk-item]').filter({ hasText: title });
   await expect(result('Denied before grant')).toBeVisible();
   expect(requests.find(item => item.query === 'Denied before grant').analytics).toBe(false);
+  await search.fill('Intervening query');
+  await expect(result('Intervening query')).toBeVisible();
+  await search.fill('Denied before grant');
+  await expect(result('Denied before grant')).toBeVisible();
+  expect(requests.filter(item => item.query === 'Denied before grant')).toHaveLength(1);
   await result('Denied before grant').click();
   await expect(page).toHaveURL(/\/support$/);
   expect(clicks).toEqual([]);
@@ -201,6 +206,11 @@ test('native Fern search collects fresh consented queries and matching selection
   expect(allowed).toMatchObject({ analytics: true, clickAnalytics: true });
   expect(allowed.userToken).toMatch(/^anonymous-/);
   expect(allowed.authenticatedUserToken).toBeUndefined();
+  await search.fill('Another fresh query');
+  await expect(result('Another fresh query')).toBeVisible();
+  await search.fill('Fresh granted query');
+  await expect(result('Fresh granted query')).toBeVisible();
+  expect(requests.filter(item => item.query === 'Fresh granted query')).toHaveLength(1);
   await search.press('Enter');
   await expect.poll(() => clicks.length).toBe(1);
   expect(clicks[0]).toMatchObject({

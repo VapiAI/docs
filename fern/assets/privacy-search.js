@@ -16,6 +16,7 @@
   var inputExpiry;
   var selection;
   var results = new Map();
+  var resultLifetime = 2 * 60 * 1000;
   var success = JSON.stringify({ status: 200, message: 'OK' });
   function consent() {
     var state = window.vapiDocsConsent && window.vapiDocsConsent.getSnapshot();
@@ -25,7 +26,7 @@
       withdrawn = true;
       grant = selection = undefined;
       clearInput();
-      results.clear();
+      results.forEach(function (_, id) { forgetResult(id); });
       clearStorage();
     }
     return grant;
@@ -38,20 +39,18 @@
   window.addEventListener('fern-analytics-consent', consent);
   document.addEventListener('input', function (event) {
     if (!event.target.matches || !event.target.matches(searchInput)) return;
-    results.clear();
     clearStorage(['AlgoliaObjectQueryCache']);
     clearInput();
     var active = consent();
     var value = event.target.value;
     if (!event.isTrusted || !active || !value.trim() || value.length > 100) return;
-    input = { grant: active, target: event.target, value: value };
-    // Fern debounces input and can retry different hosts. Discard the text as
-    // soon as that short window closes. Query IDs have their own lifetime.
-    inputExpiry = setTimeout(clearInput, 5000);
+    // Limit optional query dispatch to Fern's debounce and transport retries.
+    // A result selection can happen later while this edit is still active.
+    input = { grant: active, target: event.target, value: value, editedAt: Date.now() };
+    inputExpiry = setTimeout(clearInput, resultLifetime);
   }, true);
   function select(event) {
-    var active = consent();
-    if (!active || !event.isTrusted || !event.target.closest) return;
+    if (!event.isTrusted || !event.target.closest) return;
     var item = event.target.closest(searchItem);
     if (event.type === 'keydown') {
       if (event.key !== 'Enter' || event.repeat) return;
@@ -60,10 +59,11 @@
           || event.target.closest('#fern-search-dialog').querySelector('a[data-cmdk-item][aria-selected="true"]');
       }
     }
-    if (!item || !item.matches(searchItem)) return;
+    if (!item || !item.matches(searchItem) || !currentEdit(input)
+      || item.closest('#fern-search-dialog') !== input.target.closest('#fern-search-dialog')) return;
     var path = resultPath(item.getAttribute('href'));
     if (!path) return;
-    var action = { grant: active, path: path };
+    var action = { grant: input.grant, path: path, input: input };
     selection = action;
     // The browser may run microtasks between native event listeners.
     setTimeout(function () { if (selection === action) selection = undefined; }, 0);
@@ -174,7 +174,7 @@
   }
   function captureSearch(info, method) {
     // Fern supplies search parameters in the body and authorization in the URL.
-    if (consent() && input && method === 'POST' && info.url.pathname === '/1/indexes/*/queries' && publicKey(info.url)) return input;
+    if (currentSearch(input) && method === 'POST' && info.url.pathname === '/1/indexes/*/queries' && publicKey(info.url)) return input;
   }
   function searchURL(info, action) {
     if (!action) info.url.search = parameters(info.url.search).toString();
@@ -182,14 +182,26 @@
   }
   function optionalHeader(name) { return optional.test(name) || /^x-(user-token|authenticated-user-token)$/i.test(name); }
   function credentialHeader(name) { return /^(authorization|x-algolia-(api-key|application-id))$/i.test(name); }
-  function current(action) {
-    return action && action === input && action.grant === consent() && action.target.isConnected && action.target.value === action.value;
+  function currentEdit(action) {
+    return action && action === input && action.grant === consent() && Date.now() - action.editedAt < resultLifetime
+      && action.target.isConnected && action.target.value === action.value;
+  }
+  function currentSearch(action) { return currentEdit(action) && Date.now() - action.editedAt < 5000; }
+  function forgetResult(id) {
+    clearTimeout(results.get(id)?.expiry);
+    results.delete(id);
+  }
+  function knownResult(id) {
+    var result = results.get(id);
+    if (result && Date.now() < result.deadline) return result;
+    if (result) forgetResult(id);
   }
   function remember(action, admitted, response) {
-    if (!current(action) || !Array.isArray(response?.results)) return;
+    if (!currentSearch(action) || !Array.isArray(response?.results)) return;
     response.results.forEach(function (result, index) {
       var token = admitted[index];
-      if (!token || result?.query !== action.value || !/^[0-9a-f]{32}$/i.test(result.queryID) || !Array.isArray(result.hits)) return;
+      var id = result?.queryID;
+      if (!token || result?.query !== action.value || !/^[0-9a-f]{32}$/i.test(id) || !Array.isArray(result.hits)) return;
       var hits = new Map();
       var offset = Math.max(0, (result.page || 0) * (result.hitsPerPage || 0));
       result.hits.slice(0, 100).forEach(function (hit, position) {
@@ -197,8 +209,12 @@
           hits.set(hit.objectID, { position: offset + position + 1, path: resultPath(hit.pathname + (hit.hash || '')) });
         }
       });
-      if (results.size >= 16) results.delete(results.keys().next().value);
-      results.set(result.queryID, { hits: hits, token: token });
+      // Fern caches results before our transport sees the request. Retain only
+      // admitted IDs so a fresh edit can select a cached consented result.
+      forgetResult(id);
+      if (results.size >= 16) forgetResult(results.keys().next().value);
+      var expiry = setTimeout(forgetResult, resultLifetime, id);
+      results.set(id, { hits: hits, token: token, query: action.value, deadline: Date.now() + resultLifetime, expiry: expiry });
     });
   }
   function insights(info, data, action) {
@@ -207,9 +223,9 @@
       var events = JSON.parse(data).events;
       if (!Array.isArray(events) || events.length !== 1) return;
       var event = events[0];
-      var result = results.get(event.queryID);
+      var result = knownResult(event.queryID);
       var hit = result?.hits.get(event.objectIDs?.[0]);
-      if (!result || event.eventName !== 'search-result-clicked' || event.eventType !== 'click'
+      if (!result || result.query !== action.input.value || event.eventName !== 'search-result-clicked' || event.eventType !== 'click'
         || event.index !== indexName || event.userToken !== result.token
         || !Array.isArray(event.objectIDs) || event.objectIDs.length !== 1
         || !Array.isArray(event.positions) || event.positions.length !== 1
@@ -244,7 +260,7 @@
           data = !hasOtherCredentials && request.method === 'POST' && insights(info, data, picked);
           return data ? fetch.call(receiver, new Request(request, { headers: headers, body: data })) : localFetchResponse();
         }
-        action = !hasOtherCredentials && current(action) && data ? action : undefined;
+        action = !hasOtherCredentials && currentSearch(action) && data ? action : undefined;
         var admitted = [];
         var next = new Request(info.search ? searchURL(info, action) : info.url.href, request);
         var options = { headers: headers };
@@ -311,7 +327,7 @@
     XMLHttpRequest.prototype.send = function (data) {
       var info = targets.get(this);
       if (info && info.search) {
-        var action = !info.hasOtherCredentials && current(info.action) ? info.action : undefined;
+        var action = !info.hasOtherCredentials && currentSearch(info.action) ? info.action : undefined;
         var admitted = [];
         if (info.action && (data == null || data === '')) {
           // open() omitted deny flags for a possible native POST body.
@@ -371,9 +387,11 @@
       return (!write || selection) && entries.length > 0 && entries.length <= 1000 && entries.every(function (entry) {
         var id = entry[0];
         var record = entry[1];
-        var hit = results.get(record?.[0])?.hits.get(id.slice(indexName.length + 1));
+        var result = knownResult(record?.[0]);
+        var hit = result?.hits.get(id.slice(indexName.length + 1));
         return id.startsWith(indexName + '_') && Array.isArray(record) && record.length === 2
-          && Number.isSafeInteger(record[1]) && hit && (!write || hit.path === selection.path);
+          && Number.isSafeInteger(record[1]) && hit
+          && (!write || hit.path === selection.path && result.query === selection.input.value);
       });
     } catch (_) { return false; }
   }

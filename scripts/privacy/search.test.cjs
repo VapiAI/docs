@@ -32,6 +32,10 @@ function browser({ unavailableStorage = false } = {}) {
   const sent = [];
   const listeners = {};
   let response = { results: [] };
+  let elapsed = 0;
+  const dialog = {};
+  const searchInput = value => ({ value, isConnected: true, matches: () => true, closest: () => dialog });
+  let target = searchInput('');
   class Storage {
     constructor() { this.data = new Map([['algolia-user-token', 'old-user'], ['AlgoliaObjectQueryCache', '{}'], ['algolia-client-js-hosts', 'healthy'], ['ordinary', 'keep']]); }
     getItem(k) { return this.data.get(String(k)) ?? null; }
@@ -62,8 +66,8 @@ function browser({ unavailableStorage = false } = {}) {
   window.addEventListener = (type, listener) => { listeners[type] = listener; };
   if (unavailableStorage) for (const name of ['localStorage', 'sessionStorage']) Object.defineProperty(window, name, { get() { throw new Error('unavailable'); } });
   Object.assign(window, { navigator, document });
-  const context = vm.createContext({ window, navigator, document, Document, Storage, XMLHttpRequest: XHR, URL, URLSearchParams, Request, Response, Headers, Event, atob, clearTimeout, setTimeout: (fn, delay) => {
-    const timer = setTimeout(fn, delay);
+  const context = vm.createContext({ window, navigator, document, Document, Storage, XMLHttpRequest: XHR, URL, URLSearchParams, Request, Response, Headers, Event, atob, Date: { now: () => Date.now() + elapsed }, clearTimeout, setTimeout: (fn, delay, ...args) => {
+    const timer = setTimeout(fn, delay, ...args);
     return delay >= 5000 ? timer.unref() : timer;
   } });
   vm.runInContext(source, context);
@@ -73,10 +77,19 @@ function browser({ unavailableStorage = false } = {}) {
       window.vapiDocsConsent = { getSnapshot: () => ({ ready, analytics }) };
       listeners['fern-analytics-consent']();
     },
-    input(value, isTrusted = true) { listeners.input({ target: { value, isConnected: true, matches: () => true }, isTrusted }); },
-    pick(path = '/support') {
-      listeners.click({ target: { closest: () => ({ matches: () => true, getAttribute: () => path }) }, isTrusted: true, type: 'click' });
+    input(value, isTrusted = true) {
+      target.value = value;
+      listeners.input({ target, isTrusted });
     },
+    replaceInput(value) {
+      target.isConnected = false;
+      target = searchInput(value);
+    },
+    pick(path = '/support') {
+      const item = { matches: () => true, getAttribute: () => path, closest: () => dialog };
+      listeners.click({ target: { closest: () => item }, isTrusted: true, type: 'click' });
+    },
+    advance(ms) { elapsed += ms; },
     response(value) { response = value; }
   };
 }
@@ -306,6 +319,50 @@ test('an Insights click must match a verified current result and a trusted selec
   b.navigator.sendBeacon(insights, resultClick());
   assert.equal(b.sent.length, 5);
   assert.equal(caches.getItem('AlgoliaObjectQueryCache'), null);
+});
+
+test('cached consented clicks require a fresh trusted edit for the matching query and expire', () => {
+  const b = browser();
+  const secondID = '1123456789abcdef0123456789abcdef';
+  const hit = { objectID: 'voice-page', pathname: '/support', title: 'Same result' };
+  function respond(query, id) {
+    b.input(query);
+    const xhr = new b.XHR();
+    xhr.open('POST', authorized(search));
+    xhr.send(inputQuery(query));
+    xhr.complete({ results: [{ query, queryID: id, hits: [hit] }] });
+  }
+  function click(id) {
+    b.pick();
+    b.navigator.sendBeacon(insights, resultClick({ queryID: id }));
+  }
+  b.consent(true);
+  respond('voice', queryID);
+  respond('other query', secondID);
+  b.replaceInput('voice');
+  click(queryID);
+  b.input('voice', false);
+  click(queryID);
+  assert.equal(b.sent.length, 2);
+
+  b.input('voice'); // Fern serves the previously consented response from memory.
+  b.advance(6000);
+  click(secondID);
+  assert.equal(b.sent.length, 2);
+  click(queryID);
+  click(queryID);
+  assert.deepEqual(b.sent.slice(2).map(call => JSON.parse(call.args[1]).events[0].queryID), [queryID, queryID]);
+
+  b.advance(2 * 60 * 1000);
+  b.input('voice');
+  click(queryID);
+  assert.equal(b.sent.length, 4);
+  respond('other query', secondID);
+  b.consent(false);
+  b.consent(true);
+  b.input('other query');
+  click(secondID);
+  assert.equal(b.sent.length, 5);
 });
 
 test('withdrawal rejects asynchronously read search/Insights and a pending response, including on regrant', async () => {
