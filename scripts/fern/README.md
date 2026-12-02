@@ -49,7 +49,7 @@ original Fern commands also removes this optimization.
 ## Local verification
 
 ```sh
-npm install --prefix /tmp/vapi-fern --no-save fern-api@5.234.0
+npm install --prefix /tmp/vapi-fern --no-save fern-api@5.235.0
 export FERN_CLI_PATH=/tmp/vapi-fern/node_modules/fern-api/cli.cjs
 node --test scripts/fern/*.test.cjs
 node scripts/fern/run.cjs check --local --warnings --log-level debug
@@ -57,9 +57,9 @@ node scripts/fern/run.cjs generate --docs --preview --log-level debug
 ```
 
 The CLI compatibility tests exercise the installed bundle when `FERN_CLI_PATH` is set;
-without it, the installed-bundle checks are skipped. The wrapper pins Fern 5.234.0
+without it, the installed-bundle checks are skipped. The wrapper pins Fern 5.235.0
 and verifies CLI SHA-256
-`9a2626aaf2c7446d2fe3580cfdfff0ad0253bfeadaf813f9912f78539c7ffd15`.
+`3e39995ff997a060f66e80a15ab3a0576e00c85aab1c647da9cf9b575ed41eba`.
 The timing measurements below predate this upgrade.
 
 Preview generation publishes remotely and requires separate authorization.
