@@ -55,21 +55,31 @@ You can configure your Azure OpenAI credentials in the Vapi dashboard. Select **
 
 ### Model and Deployment Names
 
-Your credential's `models` must use Vapi's supported model IDs. By default, Vapi uses each model ID as the Azure deployment name. To use a custom name, set `deployments` through the credential API:
+Your credential's `models` must use Vapi's supported model IDs. By default, Vapi uses each model ID as the Azure deployment name. For example, without a mapping, GPT 5.6 Sol uses the deployment name `gpt-5.6-sol-2026-07-09`.
+
+To keep deployment names that don't match their model, add a `deployments` list to the credential through the API. Each entry maps one supported model to one Azure deployment name:
 
 ```json
 {
   "provider": "azure-openai",
-  "models": ["gpt-5.6-sol-2026-07-09"],
+  "models": ["gpt-5.4"],
   "deployments": [
-    {"model": "gpt-5.6-sol-2026-07-09", "name": "my-custom-gpt"}
-  ]
+    { "model": "gpt-5.4", "name": "gpt-5.4-clinic-a" }
+  ],
+  "region": "eastus2",
+  "openAIEndpoint": "https://your-resource.openai.azure.com",
+  "openAIKey": "your-azure-openai-api-key"
 }
 ```
 
-This is a credential configuration excerpt; include your region, endpoint and key when creating the credential. The dashboard preserves saved mappings but cannot edit deployment names.
+Set `deployments` through `POST /credential` or `PATCH /credential/:id`. When a credential has no `deployments`, Vapi requests each model under its own ID, as before. When a credential has `deployments`:
 
-Once `deployments` has any entries, include one for every model in `models`, even when its deployment name equals the model ID. Names must be 1–64 letters, digits, hyphens, underscores or periods, starting with a letter or digit. Omit the field to use model IDs as deployment names on a new credential. To clear existing mappings, update the credential with `"deployments": []`; omitting the field on an update keeps saved mappings.
+- Every model in `models` needs an entry, even when its deployment name equals the model ID, and each entry's `model` must be one of the credential's `models`.
+- A model can appear only once, so each credential maps one deployment per model. To use several deployments of the same model, add one credential per deployment.
+- A deployment name is 1 to 64 characters: letters, digits, hyphens, underscores, and periods, starting with a letter or digit.
+- Requests still bill and record the Vapi model ID, so pointing a deployment at another model's name doesn't change its price.
+
+To clear the mapping, send `"deployments": []`. Omitting the field on an update keeps saved mappings. The dashboard preserves saved mappings but cannot edit deployment names, so manage them through the API.
 
 If multiple keys cover the same region and model, set `credentialIds` on the assistant to select the intended key. Otherwise, Vapi uses the first matching key.
 
@@ -208,7 +218,7 @@ The `OCP-APIM-Subscription-Key` field is optional and can be left blank in most 
   </Step>
 
   <Step title="Verify Deployment Names">
-    Select the supported model IDs served by your deployments. If a deployment's name differs from its model ID, add a `deployments` mapping through the credential API.
+    Select the supported model IDs served by your deployments. If a deployment's name differs from its model ID, keep the existing name and add a `deployments` mapping through the credential API (see [Model and Deployment Names](#model-and-deployment-names)).
   </Step>
 
   <Step title="Configure in Vapi Dashboard">
