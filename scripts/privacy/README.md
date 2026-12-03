@@ -24,8 +24,10 @@ and latches Fern off until full reload, including withdrawal during SDK import.
 The local Astro runtime implements a native denied transport guard and removes
 PostHog cookies/local/session storage. Test that runtime on every Fern upgrade.
 Necessary framework modules may load before Osano; their presence is not evidence
-of optional SDK initialization. Fern emits remote head scripts before local head
-scripts, so registration also handles Osano's immediate initialized replay.
+of optional SDK initialization. Fern emits remote head scripts ahead of local ones.
+The beforeInteractive consent bridge therefore loads the existing Osano script after
+the search guard and its preload listeners are installed. If Osano fails to load,
+the denied defaults remain in effect.
 
 `privacy-requests.js` stamps current effective consent at fetch/XHR dispatch only
 to `https://api.vapi.ai` and `https://api.eu.vapi.ai`. Fern's
@@ -76,7 +78,8 @@ first-party Osano consent record with the one observed at grant. It uses the
 record as an opaque change signal. A save in another tab pauses query analytics
 and Insights in the open tab until reload, including edits to other categories
 whose effect on Analytics that tab's CMP has yet to confirm. A local save
-that confirms Analytics keeps attribution eligible. Unreadable consent storage
+that confirms Analytics keeps attribution eligible, including when Osano writes
+the local consent record after its saved callback. Unreadable consent storage
 keeps necessary search available without attribution.
 
 On every Fern upgrade, recheck the native selectors, app ID, retry hosts, key

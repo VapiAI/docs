@@ -61,7 +61,16 @@ function browser({ unavailableStorage = false, localValues } = {}) {
     addEventListener(type, listener) { listeners[type] = listener; }
   }
   let cookie = '_ALGOLIA=old-user; ordinary=keep';
-  Object.defineProperty(Document.prototype, 'cookie', { configurable: true, get: () => cookie, set: value => { if (value.startsWith('_ALGOLIA=')) cookie = cookie.split('; ').filter(v => !v.startsWith('_ALGOLIA=')).join('; '); } });
+  Object.defineProperty(Document.prototype, 'cookie', {
+    configurable: true,
+    get: () => cookie,
+    set: value => {
+      const entry = value.split(';')[0];
+      const [key] = entry.split('=');
+      const others = cookie.split('; ').filter(part => !part.startsWith(key + '='));
+      cookie = (value.includes('Max-Age=0') ? others : [...others, entry]).join('; ');
+    }
+  });
   const document = new Document();
   const navigator = { sendBeacon: (...args) => { sent.push({ type: 'beacon', args }); return true; } };
   const window = { location: new URL('https://docs.vapi.ai/overview'), localStorage: new Storage(localValues), sessionStorage: new Storage(), fetch: async (input, init) => { const req = new Request(input, init); sent.push({ type: 'fetch', url: req.url, body: await req.text(), headers: req.headers, signal: req.signal }); return Response.json(response); } };
@@ -69,7 +78,7 @@ function browser({ unavailableStorage = false, localValues } = {}) {
   window.Osano = (event, listener) => { cmpListeners[event] = listener; };
   if (unavailableStorage) for (const name of ['localStorage', 'sessionStorage']) Object.defineProperty(window, name, { get() { throw new Error('unavailable'); } });
   Object.assign(window, { navigator, document });
-  const context = vm.createContext({ window, navigator, document, Document, Storage, XMLHttpRequest: XHR, URL, URLSearchParams, Request, Response, Headers, Event, atob, Date: { now: () => Date.now() + elapsed }, clearTimeout, setTimeout: (fn, delay, ...args) => {
+  const context = vm.createContext({ window, navigator, document, Document, Storage, XMLHttpRequest: XHR, URL, URLSearchParams, Request, Response, Headers, Event, atob, Date: { now: () => Date.now() + elapsed }, queueMicrotask, clearTimeout, setTimeout: (fn, delay, ...args) => {
     const timer = setTimeout(fn, delay, ...args);
     return delay >= 5000 ? timer.unref() : timer;
   } });
@@ -80,10 +89,15 @@ function browser({ unavailableStorage = false, localValues } = {}) {
       window.vapiDocsConsent = { getSnapshot: () => ({ ready, analytics }) };
       listeners['fern-analytics-consent']();
     },
-    saveConsent(analytics, record) {
-      window.localStorage.setItem(osanoConsentKey, record);
+    saveConsent(analytics, record, { writeAfterCallback = false, saveCookie = false, saveLocalStorage = true } = {}) {
+      const writeRecord = () => {
+        if (saveLocalStorage) window.localStorage.setItem(osanoConsentKey, record);
+        if (saveCookie) document.cookie = osanoConsentKey + '=' + record;
+      };
+      if (!writeAfterCallback) writeRecord();
       this.consent(analytics);
       cmpListeners.onConsentSaved?.({ ANALYTICS: analytics ? 'ACCEPT' : 'DENY' });
+      if (writeAfterCallback) writeRecord();
     },
     storageEvent(key) { listeners.storage?.({ key, storageArea: window.localStorage }); },
     input(value, isTrusted = true) {
@@ -439,6 +453,42 @@ test('refreshes the Osano record after a local save that leaves Analytics grante
   await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery('next') });
   assert.equal(JSON.parse(b.sent[0].body).requests[0].analytics, true);
   assert.equal(JSON.parse(b.sent[1].body).requests[0].analytics, true);
+});
+
+test('preserves the first grant when Osano saves its local record after notifying listeners', async () => {
+  const b = browser();
+  b.consent(false);
+  b.saveConsent(true, 'accepted', { writeAfterCallback: true, saveCookie: true });
+  b.input('voice');
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  assert.equal(JSON.parse(b.sent[0].body).requests[0].analytics, true);
+
+  b.saveConsent(true, 'marketing-edited', { writeAfterCallback: true, saveCookie: true });
+  b.input('next');
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery('next') });
+  assert.equal(JSON.parse(b.sent[1].body).requests[0].analytics, true);
+});
+
+test('does not treat a peer record write as part of a local Analytics save', async () => {
+  const localValues = new Map();
+  const b = browser({ localValues });
+  b.consent(false);
+  b.saveConsent(true, 'accepted', { writeAfterCallback: true, saveCookie: true });
+  localValues.set(osanoConsentKey, 'peer withdrew');
+  b.input('voice');
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  assert.equal(JSON.parse(b.sent[0].body).requests[0].analytics, false);
+});
+
+test('a confirmed local cookie write cannot adopt a peer localStorage record', async () => {
+  const localValues = new Map([[osanoConsentKey, 'accepted']]);
+  const b = browser({ localValues });
+  b.consent(true);
+  localValues.set(osanoConsentKey, 'peer withdrew');
+  b.saveConsent(true, 'cookie-only-save', { writeAfterCallback: true, saveCookie: true, saveLocalStorage: false });
+  b.input('voice');
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  assert.equal(JSON.parse(b.sent[0].body).requests[0].analytics, false);
 });
 
 test('a peer save pauses optional search until a new document can settle the shared consent', async () => {

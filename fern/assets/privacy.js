@@ -90,4 +90,12 @@
     }
     reconcile(consent);
   });
+
+  // Fern places remote head scripts before local ones. Start the CMP here so
+  // it captures the search storage guards after the denied defaults and listeners.
+  var cmp = document.createElement('script');
+  cmp.src = 'https://cmp.osano.com/18N6QTUelY/9fd9583a-77ec-4ecf-a147-069f96fcb514/osano.js';
+  cmp.async = false;
+  cmp.setAttribute('data-fern-custom-script', '');
+  document.head.appendChild(cmp);
 })();

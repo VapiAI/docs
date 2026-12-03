@@ -35,6 +35,12 @@ async function setup(page, initial = null, gpc = false) {
     contentType: 'text/javascript',
     body: `(() => {
       const queued = window.Osano?.data || [];
+      const setItem = Storage.prototype.setItem;
+      window.__cmpStartup = {
+        searchGuard: window.__vapiDocsSearchPrivacy === true,
+        consentBridge: !!window.vapiDocsConsent,
+        fernAnalytics: window.fernAnalyticsConsent,
+      };
       const callbacks = {};
       function Osano(name, callback) {
         (callbacks[name] ||= []).push(callback);
@@ -42,9 +48,10 @@ async function setup(page, initial = null, gpc = false) {
       }
       Osano.cm = { getConsent: () => window.__cmpConsent || undefined };
       window.Osano = Osano;
-      window.__cmpEmit = (name, value, payloadless = false) => {
+      window.__cmpEmit = (name, value, payloadless = false, persist = false) => {
         if (name !== 'onConsentChanged' && value) window.__cmpConsent = value;
         (callbacks[name] || []).forEach(cb => cb(payloadless ? undefined : value));
+        if (persist) setItem.call(localStorage, 'osano_consentmanager', JSON.stringify(value));
       };
       for (const args of queued) Osano(...args);
     })();`
@@ -57,10 +64,13 @@ async function setup(page, initial = null, gpc = false) {
   await page.goto('/');
   await expect(page.locator('meta[name="fern-analytics-consent"]')).toHaveAttribute('content', 'required');
   await page.waitForFunction(() => !!window.vapiDocsConsent && !!window.__cmpEmit);
+  expect(await page.evaluate(() => window.__cmpStartup)).toEqual({
+    searchGuard: true, consentBridge: true, fernAnalytics: false
+  });
   return requests;
 }
-async function save(page, consent, payloadless = false) {
-  await page.evaluate(({ consent, payloadless }) => window.__cmpEmit('onConsentSaved', consent, payloadless), { consent, payloadless });
+async function save(page, consent, payloadless = false, persist = false) {
+  await page.evaluate(({ consent, payloadless, persist }) => window.__cmpEmit('onConsentSaved', consent, payloadless, persist), { consent, payloadless, persist });
 }
 async function storage(page) {
   return page.evaluate(() => ({
@@ -186,18 +196,20 @@ test('native Fern search collects fresh consented queries and matching selection
   }
   let search = await openSearch();
   await search.fill('Denied before grant');
-  await save(page, categories('ACCEPT'));
+  await save(page, categories('ACCEPT'), false, true);
   const result = title => page.getByTestId('search-dialog').locator('a[data-cmdk-item]').filter({ hasText: title });
   await expect(result('Denied before grant')).toBeVisible();
   expect(requests.find(item => item.query === 'Denied before grant').analytics).toBe(false);
   await search.fill('Intervening query');
   await expect(result('Intervening query')).toBeVisible();
+  expect(requests.find(item => item.query === 'Intervening query')).toMatchObject({ analytics: true, clickAnalytics: true });
   await search.fill('Denied before grant');
   await expect(result('Denied before grant')).toBeVisible();
   expect(requests.filter(item => item.query === 'Denied before grant')).toHaveLength(1);
   await result('Denied before grant').click();
   await expect(page).toHaveURL(/\/support$/);
   expect(clicks).toEqual([]);
+  expect(await page.evaluate(() => window.vapiDocsConsent.getSnapshot())).toMatchObject({ ready: true, analytics: true });
 
   search = await openSearch();
   await search.fill('Fresh granted query');
@@ -239,6 +251,23 @@ test('native Fern search collects fresh consented queries and matching selection
   expect(requests.find(item => item.query === 'Regranted without reload').analytics).toBe(false);
   expect(clicks).toHaveLength(2);
   expect(await page.evaluate(() => localStorage.getItem('AlgoliaObjectQueryCache'))).toBeNull();
+});
+
+test('a failed Osano startup keeps the native consent gate and search attribution denied', async ({ page }) => {
+  const optionalRequests = [];
+  page.on('request', request => { if (optional(request.url()) || request.url().includes('/analytics/posthog')) optionalRequests.push(request.url()); });
+  await page.route('https://cmp.osano.com/**/osano.js', route => route.abort());
+  await page.goto('/');
+  await page.waitForFunction(() => window.vapiDocsConsent && window.__vapiDocsSearchPrivacy);
+  await expect(page.locator('meta[name="fern-analytics-consent"]')).toHaveAttribute('content', 'required');
+  expect(await page.evaluate(() => ({
+    ready: window.vapiDocsConsent.getSnapshot().ready,
+    fernAnalytics: window.fernAnalyticsConsent,
+    cmpLoaded: !!window.Osano?.cm
+  }))).toEqual({ ready: false, fernAnalytics: false, cmpLoaded: false });
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page.getByTestId('search-input')).toBeVisible();
+  expect(optionalRequests).toEqual([]);
 });
 
 test('unresolved and payload-less saved denial: no optional requests or storage; navigation/search stay available', async ({ page }) => {

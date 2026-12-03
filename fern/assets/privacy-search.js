@@ -12,6 +12,7 @@
   var keys = ['algolia-user-token', 'AlgoliaObjectQueryCache'];
   var osanoConsentKey = 'osano_consentmanager';
   var watchingConsentSaves = false;
+  var localConsentWrites;
   var grant;
   var withdrawn = false;
   var input;
@@ -20,13 +21,14 @@
   var results = new Map();
   var resultLifetime = 2 * 60 * 1000;
   var success = JSON.stringify({ status: 200, message: 'OK' });
+  function savedOsanoCookie() {
+    return document.cookie.split(/;\s*/).find(function (part) {
+      return part.startsWith(osanoConsentKey + '=');
+    });
+  }
   function savedOsanoConsent() {
     try {
-      var local = window.localStorage.getItem(osanoConsentKey);
-      var cookie = document.cookie.split(/;\s*/).find(function (part) {
-        return part.startsWith(osanoConsentKey + '=');
-      });
-      return JSON.stringify([local, cookie]);
+      return [window.localStorage.getItem(osanoConsentKey), savedOsanoCookie()];
     } catch (_) { return; }
   }
   function consent() {
@@ -35,7 +37,7 @@
       // The CMP snapshot can lag behind a save in another tab. Opaque saved
       // records invalidate the grant, including before a storage event arrives.
       var saved = savedOsanoConsent();
-      if (saved !== undefined && (!grant || grant.saved === saved)) {
+      if (saved && (!grant || (grant.saved[0] === saved[0] && grant.saved[1] === saved[1]))) {
         if (!grant) grant = { saved: saved };
         return grant;
       }
@@ -54,17 +56,35 @@
     if (input) input.value = undefined;
     input = undefined;
   }
+  function writesInCurrentTask() {
+    if (!localConsentWrites) {
+      var writes = localConsentWrites = { values: [] };
+      queueMicrotask(function () {
+        if (localConsentWrites === writes) localConsentWrites = undefined;
+      });
+    }
+    return localConsentWrites;
+  }
+  function consentRecordWritten(index, value) {
+    if (!grant) return;
+    var writes = writesInCurrentTask();
+    writes.values[index] = value;
+    if (writes.confirmed) grant.saved[index] = value;
+  }
   function localConsentSync() {
     if (!watchingConsentSaves && typeof window.Osano === 'function') {
       watchingConsentSaves = true;
       window.Osano('onConsentSaved', function (decision) {
-        // A local save can change the record while Analytics is still granted.
-        if (!grant) return;
+        if (withdrawn) return;
         try {
           var current = decision || window.Osano.cm?.getConsent();
           if (current?.ANALYTICS === 'ACCEPT' && current['OPT-OUT'] !== 'ACCEPT'
             && current.OPT_OUT !== 'ACCEPT' && navigator.globalPrivacyControl !== true) {
-            grant.saved = savedOsanoConsent();
+            // Osano may persist immediately before or after the saved callback.
+            // Use only record components written by this document in this task.
+            var writes = writesInCurrentTask();
+            writes.confirmed = true;
+            if (grant) writes.values.forEach(function (value, index) { grant.saved[index] = value; });
           }
         } catch (_) { /* The next dispatch checks the original record. */ }
       });
@@ -448,7 +468,10 @@
     };
     Storage.prototype.setItem = function (key, value) {
       key = String(key);
-      if (!keys.includes(key) || consent() && cacheEntry(key, value, true)) return set.apply(this, arguments);
+      if (keys.includes(key) && (!consent() || !cacheEntry(key, value, true))) return;
+      var result = set.apply(this, arguments);
+      if (key === osanoConsentKey && grant && this === window.localStorage) consentRecordWritten(0, String(value));
+      return result;
     };
   }
   if (typeof Document !== 'undefined') {
@@ -466,7 +489,19 @@
       Object.defineProperty(Document.prototype, 'cookie', {
         configurable: true, enumerable: cookie.enumerable,
         get: function () { return cookie.get.call(this).split(';').filter(function (part) { return !/^\s*_ALGOLIA=/.test(part); }).join(';'); },
-        set: function (value) { if (!/^\s*_ALGOLIA=/.test(String(value))) cookie.set.call(this, value); }
+        set: function (value) {
+          var entry = String(value).split(';', 1)[0].trim();
+          if (entry.startsWith('_ALGOLIA=')) return;
+          cookie.set.call(this, value);
+          if (grant && this === document && entry.startsWith(osanoConsentKey + '=')) {
+            try {
+              var current = savedOsanoCookie();
+              if (current === entry || (current === undefined && entry === osanoConsentKey + '=')) {
+                consentRecordWritten(1, current);
+              }
+            } catch (_) { /* The next dispatch checks the original record. */ }
+          }
+        }
       });
     }
   }
