@@ -71,11 +71,19 @@ and in-memory eligibility immediately. Regrant after withdrawal requires a full
 reload. The native client defaults to in-memory Insights identity and
 `_ALGOLIA` cookies remain suppressed.
 
+Before optional Algolia dispatch, the adapter also compares the current
+first-party Osano consent record with the one observed at grant. It uses the
+record as an opaque change signal. A save in another tab pauses query analytics
+and Insights in the open tab until reload, including edits to other categories
+whose effect on Analytics that tab's CMP has yet to confirm. A local save
+that confirms Analytics keeps attribution eligible. Unreadable consent storage
+keeps necessary search available without attribution.
+
 On every Fern upgrade, recheck the native selectors, app ID, retry hosts, key
 scope, endpoints, authentication, request encodings, query IDs, storage, startup
 order and fallback behavior. Hosted verification covers authenticated search,
-live provider acceptance, and whether Osano delivers a withdrawal to other open
-docs tabs. [PRO-4285](https://linear.app/vapi/issue/PRO-4285)
+live provider acceptance, and cross-tab withdrawal for each integration.
+[PRO-4285](https://linear.app/vapi/issue/PRO-4285)
 
 ## Validation
 

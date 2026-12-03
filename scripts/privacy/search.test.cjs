@@ -8,6 +8,7 @@ const source = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
 const search = 'https://p6vyurbgg0-dsn.algolia.net/1/indexes/*/queries';
 const searchToken = 'anonymous-12345678-1234-1234-1234-123456789abc';
 const queryID = '0123456789abcdef0123456789abcdef';
+const osanoConsentKey = 'osano_consentmanager';
 const scopedKey = Buffer.from('a'.repeat(64) + new URLSearchParams({
   filters: 'domain:docs.vapi.ai AND authed:false AND NOT type:navigation',
   restrictIndices: 'fern_docs_search',
@@ -28,16 +29,17 @@ const resultClick = (options = {}) => JSON.stringify({ events: [{
   eventType: 'click', eventName: 'search-result-clicked', index: 'fern_docs_search',
   queryID, objectIDs: ['voice-page'], positions: [1], userToken: searchToken, ...options
 }] });
-function browser({ unavailableStorage = false } = {}) {
+function browser({ unavailableStorage = false, localValues } = {}) {
   const sent = [];
   const listeners = {};
+  const cmpListeners = {};
   let response = { results: [] };
   let elapsed = 0;
   const dialog = {};
   const searchInput = value => ({ value, isConnected: true, matches: () => true, closest: () => dialog });
   let target = searchInput('');
   class Storage {
-    constructor() { this.data = new Map([['algolia-user-token', 'old-user'], ['AlgoliaObjectQueryCache', '{}'], ['algolia-client-js-hosts', 'healthy'], ['ordinary', 'keep']]); }
+    constructor(values) { this.data = values ?? new Map([['algolia-user-token', 'old-user'], ['AlgoliaObjectQueryCache', '{}'], ['algolia-client-js-hosts', 'healthy'], ['ordinary', 'keep']]); }
     getItem(k) { return this.data.get(String(k)) ?? null; }
     setItem(k, v) { this.data.set(String(k), String(v)); }
     removeItem(k) { this.data.delete(String(k)); }
@@ -62,8 +64,9 @@ function browser({ unavailableStorage = false } = {}) {
   Object.defineProperty(Document.prototype, 'cookie', { configurable: true, get: () => cookie, set: value => { if (value.startsWith('_ALGOLIA=')) cookie = cookie.split('; ').filter(v => !v.startsWith('_ALGOLIA=')).join('; '); } });
   const document = new Document();
   const navigator = { sendBeacon: (...args) => { sent.push({ type: 'beacon', args }); return true; } };
-  const window = { location: new URL('https://docs.vapi.ai/overview'), localStorage: new Storage(), sessionStorage: new Storage(), fetch: async (input, init) => { const req = new Request(input, init); sent.push({ type: 'fetch', url: req.url, body: await req.text(), headers: req.headers, signal: req.signal }); return Response.json(response); } };
+  const window = { location: new URL('https://docs.vapi.ai/overview'), localStorage: new Storage(localValues), sessionStorage: new Storage(), fetch: async (input, init) => { const req = new Request(input, init); sent.push({ type: 'fetch', url: req.url, body: await req.text(), headers: req.headers, signal: req.signal }); return Response.json(response); } };
   window.addEventListener = (type, listener) => { listeners[type] = listener; };
+  window.Osano = (event, listener) => { cmpListeners[event] = listener; };
   if (unavailableStorage) for (const name of ['localStorage', 'sessionStorage']) Object.defineProperty(window, name, { get() { throw new Error('unavailable'); } });
   Object.assign(window, { navigator, document });
   const context = vm.createContext({ window, navigator, document, Document, Storage, XMLHttpRequest: XHR, URL, URLSearchParams, Request, Response, Headers, Event, atob, Date: { now: () => Date.now() + elapsed }, clearTimeout, setTimeout: (fn, delay, ...args) => {
@@ -77,6 +80,12 @@ function browser({ unavailableStorage = false } = {}) {
       window.vapiDocsConsent = { getSnapshot: () => ({ ready, analytics }) };
       listeners['fern-analytics-consent']();
     },
+    saveConsent(analytics, record) {
+      window.localStorage.setItem(osanoConsentKey, record);
+      this.consent(analytics);
+      cmpListeners.onConsentSaved?.({ ANALYTICS: analytics ? 'ACCEPT' : 'DENY' });
+    },
+    storageEvent(key) { listeners.storage?.({ key, storageArea: window.localStorage }); },
     input(value, isTrusted = true) {
       target.value = value;
       listeners.input({ target, isTrusted });
@@ -394,4 +403,66 @@ test('withdrawal rejects asynchronously read search/Insights and a pending respo
   assert.equal(JSON.parse(b.sent[2].body).requests[0].analytics, false);
   assert.equal(caches.getItem('algolia-user-token'), null);
   assert.equal(caches.getItem('algolia-client-js-hosts'), 'healthy');
+});
+
+test('checks the current shared Osano record before dispatching search and Insights in a stale tab', async () => {
+  const localValues = new Map([[osanoConsentKey, 'accepted'], ['algolia-client-js-hosts', 'healthy']]);
+  const b = browser({ localValues });
+  b.consent(true);
+  b.input('voice');
+  b.response({ results: [{ query: 'voice', queryID, hits: [{ objectID: 'voice-page', pathname: '/support' }] }] });
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  assert.equal(JSON.parse(b.sent[0].body).requests[0].analytics, true);
+  b.pick();
+  const pendingClick = b.window.fetch(insights, { method: 'POST', body: resultClick() });
+
+  localValues.set(osanoConsentKey, 'peer withdrew');
+
+  assert.equal((await pendingClick).status, 200);
+  assert.equal(b.sent.length, 1);
+  b.input('next');
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery('next') });
+  assert.deepEqual(JSON.parse(b.sent[1].body).requests[0], {
+    indexName: 'fern_docs_search', query: 'next', analytics: false, clickAnalytics: false
+  });
+  assert.equal(localValues.get('algolia-client-js-hosts'), 'healthy');
+});
+
+test('refreshes the Osano record after a local save that leaves Analytics granted', async () => {
+  const b = browser();
+  b.consent(false);
+  b.saveConsent(true, 'accepted');
+  b.input('voice');
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  b.saveConsent(true, 'only Marketing changed');
+  b.input('next');
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery('next') });
+  assert.equal(JSON.parse(b.sent[0].body).requests[0].analytics, true);
+  assert.equal(JSON.parse(b.sent[1].body).requests[0].analytics, true);
+});
+
+test('a peer save pauses optional search until a new document can settle the shared consent', async () => {
+  const localValues = new Map([[osanoConsentKey, 'accepted']]);
+  const b = browser({ localValues });
+  b.consent(true);
+  localValues.set(osanoConsentKey, 'only Marketing changed in another tab');
+  b.storageEvent(osanoConsentKey);
+  b.input('voice');
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  assert.equal(JSON.parse(b.sent[0].body).requests[0].analytics, false);
+  const next = browser({ localValues });
+  next.consent(true);
+  next.input('voice');
+  await next.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  assert.equal(JSON.parse(next.sent[0].body).requests[0].analytics, true);
+});
+
+test('unreadable consent storage keeps necessary search available and unattributed', async () => {
+  const b = browser({ unavailableStorage: true });
+  b.consent(true);
+  b.input('voice');
+  await b.window.fetch(authorized(search), { method: 'POST', body: inputQuery() });
+  assert.deepEqual(JSON.parse(b.sent[0].body).requests[0], {
+    indexName: 'fern_docs_search', query: 'voice', analytics: false, clickAnalytics: false
+  });
 });

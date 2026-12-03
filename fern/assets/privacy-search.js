@@ -10,6 +10,8 @@
   var optional = /^(?:x-algolia-)?(?:user-?token|authenticated-?user-?token|analytics-?tags)$/i;
   var analyticsFlags = /^(?:analytics|clickAnalytics)$/i;
   var keys = ['algolia-user-token', 'AlgoliaObjectQueryCache'];
+  var osanoConsentKey = 'osano_consentmanager';
+  var watchingConsentSaves = false;
   var grant;
   var withdrawn = false;
   var input;
@@ -18,25 +20,62 @@
   var results = new Map();
   var resultLifetime = 2 * 60 * 1000;
   var success = JSON.stringify({ status: 200, message: 'OK' });
+  function savedOsanoConsent() {
+    try {
+      var local = window.localStorage.getItem(osanoConsentKey);
+      var cookie = document.cookie.split(/;\s*/).find(function (part) {
+        return part.startsWith(osanoConsentKey + '=');
+      });
+      return JSON.stringify([local, cookie]);
+    } catch (_) { return; }
+  }
   function consent() {
     var state = window.vapiDocsConsent && window.vapiDocsConsent.getSnapshot();
     if (state && state.ready === true && state.analytics === true && !withdrawn) {
-      if (!grant) grant = {};
-    } else if (grant) {
+      // The CMP snapshot can lag behind a save in another tab. Opaque saved
+      // records invalidate the grant, including before a storage event arrives.
+      var saved = savedOsanoConsent();
+      if (saved !== undefined && (!grant || grant.saved === saved)) {
+        if (!grant) grant = { saved: saved };
+        return grant;
+      }
+      withdrawn = true;
+    }
+    if (grant) {
       withdrawn = true;
       grant = selection = undefined;
       clearInput();
       results.forEach(function (_, id) { forgetResult(id); });
       clearStorage();
     }
-    return grant;
   }
   function clearInput() {
     clearTimeout(inputExpiry);
     if (input) input.value = undefined;
     input = undefined;
   }
-  window.addEventListener('fern-analytics-consent', consent);
+  function localConsentSync() {
+    if (!watchingConsentSaves && typeof window.Osano === 'function') {
+      watchingConsentSaves = true;
+      window.Osano('onConsentSaved', function (decision) {
+        // A local save can change the record while Analytics is still granted.
+        if (!grant) return;
+        try {
+          var current = decision || window.Osano.cm?.getConsent();
+          if (current?.ANALYTICS === 'ACCEPT' && current['OPT-OUT'] !== 'ACCEPT'
+            && current.OPT_OUT !== 'ACCEPT' && navigator.globalPrivacyControl !== true) {
+            grant.saved = savedOsanoConsent();
+          }
+        } catch (_) { /* The next dispatch checks the original record. */ }
+      });
+    }
+    var state = window.vapiDocsConsent && window.vapiDocsConsent.getSnapshot();
+    if (!grant || !state?.analytics) consent();
+  }
+  window.addEventListener('fern-analytics-consent', localConsentSync);
+  window.addEventListener('storage', function (event) {
+    if (event.key === osanoConsentKey || event.key === null) consent();
+  });
   document.addEventListener('input', function (event) {
     if (!event.target.matches || !event.target.matches(searchInput)) return;
     clearStorage(['AlgoliaObjectQueryCache']);
@@ -431,4 +470,5 @@
       });
     }
   }
+  localConsentSync();
 })();
