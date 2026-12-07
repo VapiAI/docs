@@ -1,13 +1,13 @@
 ---
 title: GPT-Live settings and compatibility
-subtitle: Supported features, fields, voices, hooks, call connections, and live controls
-description: Reference for GPT-Live in Vapi. Feature compatibility, speaker and reasoner fields, reasoner skills, personality packs, voices with previews, greetings, idle-message hooks, call connections, and live call control.
+subtitle: Supported features, fields, voices, hooks, recording consent, call connections, and live controls
+description: Reference for GPT-Live in Vapi. Feature compatibility, speaker and reasoner fields, reasoner skills, personality packs, voices with previews, greetings, idle-message hooks, recording consent, call connections, and live call control.
 slug: gpt-live/configuration
 ---
 
 This page is the reference for GPT-Live's settings and supported features. For how to use them in a conversation, start with [Design conversations](/gpt-live/design).
 
-**Jump to:** [Compatibility](#compatibility) · [Model settings](#model-settings) · [Skills](#reasoner-skills) · [Personality](#personality-and-language) · [Voices](#voices) · [Greetings](#greetings-and-duration) · [Idle messages](#idle-messages) · [Calls](#connect-a-call) · [Live control](#live-call-control)
+**Jump to:** [Compatibility](#compatibility) · [Model settings](#model-settings) · [Skills](#reasoner-skills) · [Personality](#personality-and-language) · [Voices](#voices) · [Greetings](#greetings-and-duration) · [Idle messages](#idle-messages) · [Recording consent](#recording-consent) · [Calls](#connect-a-call) · [Live control](#live-call-control)
 
 ## Compatibility
 
@@ -73,7 +73,8 @@ GPT-Live supports post-call analysis, structured outputs, scorecards, Boards, an
 | Setting or feature | Behavior |
 | --- | --- |
 | Recording disabled in the assistant | No recording is created |
-| Recording-consent plan configured | Not supported. A call is rejected when it is created if the assistant has a recording-consent plan |
+| Stay-on-line recording consent | Supported. Recording, transcription, and the conversation start only after consent. See [Recording consent](#recording-consent) |
+| Verbal recording consent | Not supported. A call is rejected when it is created if the assistant has a `verbal` recording-consent plan |
 | Transcript-based analysis | Requires transcripts |
 | Audio-based analysis | Requires a recording |
 | Monitoring with Zero Data Retention | Not supported |
@@ -256,6 +257,46 @@ Timing follows conversation activity, so test the delays with your prompts and t
 | `tool` with inline `tool: { "type": "endCall" }` | Ends the call, after an accompanying `say` action if there is one. Once the hook fires, caller speech doesn't cancel the hangup |
 
 Other actions, including saved `toolId` references, function calls, and transfers, aren't run by GPT-Live hooks. The `endCall` tool's own messages aren't used, so configure the goodbye as a separate `say` action. Hook messages affect the speaker, not the reasoner. Hook actions are separate from HTTP live call control.
+
+## Recording consent
+
+GPT-Live supports `stay-on-line` [recording consent plans](/security-and-privacy/recording-consent-plan). Recording consent plans are an Enterprise feature. Verbal consent isn't supported, and a call with a `verbal` plan is rejected when it is created.
+
+Add the plan to the assistant's `compliancePlan`, or turn on the **Recording consent** card in the dashboard's GPT-Live assistant editor:
+
+```json
+{
+  "compliancePlan": {
+    "recordingConsentPlan": {
+      "type": "stay-on-line",
+      "message": "This call is recorded. Stay on the line to consent, or hang up now.",
+      "voice": { "provider": "openai", "voiceId": "alloy" },
+      "waitSeconds": 3
+    }
+  }
+}
+```
+
+How it works:
+
+1. When the caller connects, Vapi plays the consent message word for word. The speaker doesn't generate or rephrase it.
+2. Vapi waits `waitSeconds` after the message ends, then records `grantedAt` on the call.
+3. The recording and the GPT-Live conversation start only after consent. Before that, the caller's audio isn't recorded, transcribed, logged, or sent to the model.
+4. If the caller hangs up first, the call ends with `compliance.recordingConsent` and no `grantedAt`.
+
+The transcript and recording both start at consent, so `secondsFromStart` still lines up with the recording.
+
+| Field or setting | GPT-Live behavior |
+| --- | --- |
+| `type` | Must be `stay-on-line` |
+| `message` | Text, or a public `https` URL to an audio file of up to 120 seconds. Text is read exactly as written, so `{{variables}}` aren't filled in and are rejected |
+| `voice` | Reads a text message. Use an OpenAI voice: `alloy`, `echo`, `fable`, `onyx`, `nova`, `shimmer`, `marin`, or `cedar`. Omit it to use the assistant's voice when that is `alloy`, `echo`, `shimmer`, `marin`, or `cedar`. Other GPT-Live voices need a plan voice or an audio URL |
+| `waitSeconds` | Seconds to wait after the message ends before consent is granted. 1–6. Defaults to 3 |
+| `firstMessageMode` | Leave it unset or use `assistant-speaks-first`. `assistant-waits-for-user` is rejected, because the message plays as soon as the call connects |
+| `artifactPlan.videoRecordingEnabled` | Must be off. Video recording can't be held until consent |
+| Web calls | A web call that sets `roomDeleteOnUserLeaveEnabled: false` is rejected, because a caller who rejoins would skip the message |
+
+A text message is read by OpenAI text-to-speech and billed as voice usage, including on calls that end before consent. If the message can't be loaded within 15 seconds, the call ends without recording.
 
 ## Connect a call
 
