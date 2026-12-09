@@ -1,0 +1,104 @@
+---
+title: Agnost AI Integration with Vapi
+description: Send Vapi end-of-call reports to Agnost AI for conversation analytics and evals on your voice agents, including every tool call, its latency, and the call's cost.
+slug: providers/observability/agnost
+---
+
+# Agnost AI Integration
+
+Agnost AI receives Vapi's [end-of-call report](/server-url/end-of-call-report) on a server URL and turns each finished call into a conversation you can analyze and evaluate. There is no SDK to install: point a server URL at Agnost AI and every call arrives with its transcript, tool calls, and cost.
+
+This page covers connecting Agnost AI to Vapi. For Agnost AI's own reference, including every field it reads from the report, see the [Agnost AI Vapi guide](https://docs.agnost.ai/vapi).
+
+## What is Agnost AI?
+
+[Agnost AI](https://agnost.ai) is a conversation analytics and evals platform for chat and voice agents. It groups calls into **[patterns](https://docs.agnost.ai/using-patterns)** that show why callers contacted your agent and where the agent let them down, tracks tool calls and their failures, and scores real calls with **[online evals](https://docs.agnost.ai/online-evals)**.
+
+Agnost AI works from the transcript Vapi already produced. It does not process call audio or run speech-to-text again.
+
+## Get Started
+
+<Steps>
+<Step title="Create an Agnost AI project">
+
+Sign up at [app.agnost.ai](https://app.agnost.ai) and create a project. Copy its **Project ID**, a UUID. Agnost AI uses it to route each call to your project.
+
+</Step>
+
+<Step title="Point a server URL at Agnost AI">
+
+Set the server URL on the assistant or phone number, and pass your project ID in the `X-Project-Id` header with the server's `headers` field:
+
+```json
+{
+  "server": {
+    "url": "https://api.agnost.ai/api/voice/v1/webhooks/vapi",
+    "headers": {
+      "X-Project-Id": "YOUR_AGNOST_PROJECT_ID"
+    }
+  },
+  "serverMessages": ["end-of-call-report"]
+}
+```
+
+Agnost AI accepts only the `end-of-call-report` message, so when Agnost AI is the assistant's only server, limit `serverMessages` to that message as shown. For where to set server URLs and which one wins, see [Setting server URLs](/server-url/setting-server-urls).
+
+<Note>
+Vapi sends each server message to [one server URL only](/server-url/end-of-call-report#choose-which-server-url-receives-the-report). If your assistant or phone number already has a server URL for your own backend, keep it, and forward the unchanged request body of each `end-of-call-report` from your server to Agnost AI with the `X-Project-Id` header.
+</Note>
+
+</Step>
+
+<Step title="Make a test call">
+
+Call the assistant and end the call. The conversation appears in your Agnost AI project shortly after Vapi sends the report. The response to Vapi looks like this:
+
+```json
+{
+  "status": "accepted",
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "user_id": "+14155550123",
+  "event_count": 8
+}
+```
+
+If nothing arrives, open [Webhook logs](/observability/logs/webhook-logs) and filter by the call to see Agnost AI's response.
+
+</Step>
+
+<Step title="Analyze and evaluate your agent">
+
+Open the call in Agnost AI to review each caller and assistant exchange and the tool calls between them. As calls come in, use patterns to see what callers ask for and where the agent fails them, and online evals to score calls against your own criteria.
+
+</Step>
+</Steps>
+
+## What Agnost AI records
+
+| Vapi report field | In Agnost AI |
+|-------------------|--------------|
+| `call.id` | Conversation ID |
+| `call.customer.number` or `customer.number` | User ID |
+| `assistant.name` | Agent name, falling back to the assistant ID |
+| `artifact.messages`, or the transcript | One event for each caller and assistant exchange |
+| Function calls in `artifact.messages` and `artifact.messagesOpenAIFormatted` | A tool event per call, with its name, arguments, result, and call-to-result latency |
+| `cost`, `endedReason`, `startedAt`, `endedAt`, `analysis`, `call.type`, assistant and phone number IDs, recording and log URLs | Conversation metadata |
+
+The call's total `cost` is attached to one event, so the conversation cost is not multiplied by the number of exchanges.
+
+<Warning>
+Tool arguments and results are stored with each tool event. Remove credentials and other secrets in your tool implementation before they reach the end-of-call report.
+</Warning>
+
+## Troubleshooting
+
+| Response from Agnost AI | What to check |
+|-------------------------|---------------|
+| `422`, missing header | Add `X-Project-Id` to `server.headers`, or to the request your server forwards. |
+| `400`, project ID | `X-Project-Id` must be a valid UUID. |
+| `400`, event type | Agnost AI received a message other than `end-of-call-report`. Limit `serverMessages`, or forward only end-of-call reports. |
+| `400`, identity | The report needs `call.id` and the caller's number. |
+| `422`, empty transcript | Check that `artifactPlan.transcriptPlan.enabled` is on for the assistant. |
+| `413` | The transcript is larger than 1 MiB. |
+
+Vapi doesn't retry by default. If you set a [`server.backoffPlan`](/server-url/end-of-call-report#timeouts-and-retries), retries go only to reports that failed. Sending a report again after Agnost AI accepted it maps to the same conversation but can duplicate its events.
