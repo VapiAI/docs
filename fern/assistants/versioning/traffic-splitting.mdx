@@ -48,13 +48,51 @@ Ramping this way is one-directional for callers: growing a later version's share
 |---|---|---|
 | Phone call with a real caller number | The caller's phone number | Same version every time |
 | SIP call with a username in the From header | The SIP username (the domain is ignored, so the same caller sticks across carriers) | Same version every time |
-| Web call or websocket call | None | Fresh random draw per call |
+| Outbound call naming a saved customer by id | That customer's phone number or SIP address | Same version every time |
+| Web call or websocket call | None, unless the split names a [call variable](#choosing-what-identifies-a-caller) | Fresh random draw per call |
 | Caller withheld their number | None | Fresh random draw per call |
-| Outbound call naming a saved customer by id | None today | Fresh random draw per call |
 
 For example, when Maria calls your support line twice during a 90/10 canary, both of her calls hash her phone number to the same bucket, so she hears the same version twice. A web visitor who starts two calls in the same split draws a fresh bucket each time and may hear both versions.
 
-One shared line is one identity: a front desk where many people dial out from the same number looks like a single caller to the hash, so everyone on that line reaches the same version.
+One shared line is one identity: a front desk where many people dial out from the same number looks like a single caller to the hash, so everyone on that line reaches the same version. If your calls arrive that way, [name a different identity](#choosing-what-identifies-a-caller).
+
+### Choosing what identifies a caller
+
+The caller ID is the default identity, and it is the wrong one in two situations: a contact center or SIP trunk places every call, so they all arrive with one caller ID, or the call has no caller ID at all, as on a web call. In both, tell the split what to use instead by sending `identitySource` when you create the allocation through the API:
+
+| `identitySource` | What feeds the bucket | Use it when |
+|---|---|---|
+| `{ "type": "caller-id" }` | The caller's phone number, or SIP username. The default. | Callers reach you from their own numbers |
+| `{ "type": "sip-header", "name": "X-Member-Id" }` | The value of that header on the inbound SIP INVITE | Your SIP trunk or contact center bridges every call and sets a header that says who the caller is |
+| `{ "type": "variable", "name": "memberId" }` | The value of that entry in the call's `variableValues` | Your integration knows the caller and passes an id with each call, including web and websocket calls |
+
+A header name matches whatever its capitalization; a variable name has to match exactly.
+
+**How values are compared.** Before hashing, a value is lowercased and its whitespace is removed, so `M-42`, `m-42` and `M 42` are one caller. Two systems rarely spell an id the same way, and a caller whose id arrives as `M-42` from one system and `m-42` from another must not be split across two versions. The cost is the other way round: two callers whose ids differ only by case share a version, which changes nothing they can notice. Send a long numeric id as a string, since a JSON number loses digits past 2^53.
+
+**When a call does not carry the value.** A call the source applies to that has no such header or variable, or carries it empty, or carries a withheld-number value such as `anonymous`, is not sticky: it is sent to a version at random, in the proportions of the split, and its routing log entry records the miss. It does not fall back to the caller ID, because on a line where every call shares one caller ID that would send all of those calls to a single version. If most of your calls arrive without the value, the split still splits, and no caller is sticky, so check the header or variable name first. Which calls a source applies to is in the table below: a header applies to inbound phone calls only, a variable to every call.
+
+Where each identity can come from:
+
+- **A SIP header** is read on inbound phone calls only, and only on numbers whose calls arrive over Vapi SIP. See the table below before you name one.
+- **A variable** is read from `assistantOverrides.variableValues` on the request that starts an outbound, web or websocket call. On an inbound Vapi SIP call, each `X-` header of the INVITE arrives as a variable named in lowercase without the `X-`, so `X-Member-Id` is the variable `member-id`. When your server answers an inbound call's `assistant-request`, the variables in its answer are the ones used.
+- **On a web call**, variables come from the browser. A visitor who edits them can choose which version of the split answers, so only split a public assistant across versions you would serve to any visitor.
+
+**What a SIP header source does to each kind of call.** A split belongs to the assistant, so it governs every call that assistant takes, not only the ones on your trunk:
+
+| Call | With `identitySource` naming a SIP header |
+|---|---|
+| Inbound to a Vapi SIP number, header present | Sticky on the header's value |
+| Inbound to a Vapi SIP number, header missing or empty | Random version on every call, recorded as a miss in the call's routing log |
+| Inbound to a Twilio, Telnyx or Vonage number | Always a miss: these numbers do not pass SIP headers to Vapi, so every call gets a random version |
+| Outbound call | Not affected: still sticky on the customer the call dials |
+| Web or websocket call | Not affected: a fresh random draw per call, as without the setting |
+
+A variable source has no such split: any call can carry variables, so it applies to inbound, outbound and web calls alike. A call that carries the variable is sticky on it, and one that does not gets a random version and is recorded as a miss.
+
+The second and third rows are the trade-off to weigh. If the same assistant also answers callers who dial in from their own numbers, on a number that cannot deliver the header, those callers stop staying on one version as soon as you name a header. Keep trunked traffic and direct callers on separate assistants if both need to stay sticky.
+
+The dashboard does not show this setting yet. Like the stickiness setting below, a write that omits `identitySource` keeps what the assistant's last split used; send `{ "type": "caller-id" }` to go back to the default.
 
 ### Turning stickiness off
 
@@ -64,7 +102,7 @@ Create the allocation through the API with `repeatCallerStickiness: false` and d
 
 The dashboard does not show this setting yet. A split you save or publish from the dashboard keeps the current split's setting, so it never switches an opted-out split back to sticky.
 
-The setting lives on the allocation, so it lasts until you post the next one. When a write omits the field, it keeps the setting of the current allocation (`true` if there is none, or if it follows the latest version), so a script that adjusts shares without mentioning stickiness never switches an opted-out split back to sticky. It only applies to explicit splits; sending it with `allocationIntent: "follow-latest"` is rejected, since follow-latest routes every call to the latest published version regardless.
+A write that omits the field keeps the setting of the assistant's most recent split, so a script that adjusts shares without mentioning stickiness never switches an opted-out split back to sticky. That holds after you stop splitting too: start a new split later without the field and it is still off. An assistant that has never had a split starts at `true`. To turn stickiness back on, send `repeatCallerStickiness: true`. The field only applies to explicit splits; sending it with `allocationIntent: "follow-latest"` is rejected, since follow-latest routes every call to the latest published version regardless.
 
 ### Follow latest, the default
 
@@ -137,7 +175,7 @@ POST /traffic-allocations
 
 If concurrent editors are a concern, include `"expectedCurrentAllocationId"` with the allocation id you last read; the write then applies only while that allocation is still in effect, and conflicts return a 409 instead of letting the last write win.
 
-**Randomize every call** by turning stickiness off for this split. A split starts sticky, and later writes that omit the field keep whatever the current allocation says, so only splits that ask for it behave differently:
+**Randomize every call** by turning stickiness off for this split. An assistant's first split starts sticky, and later writes that omit the field keep whatever its most recent split said, so only splits that ask for it behave differently:
 
 ```json
 POST /traffic-allocations
@@ -149,6 +187,42 @@ POST /traffic-allocations
   ],
   "repeatCallerStickiness": false,
   "description": "experiment: every call is an independent sample"
+}
+```
+
+**Stick on a member id instead of the caller ID** by naming where it comes from. This split keeps each member on one version even though every call arrives from the contact center's one number:
+
+```json
+POST /traffic-allocations
+{
+  "assistantId": "9d5f9d3a-...",
+  "targets": [
+    { "assistantVersion": "v6", "percentage": 90 },
+    { "assistantVersion": "v7", "percentage": 10 }
+  ],
+  "identitySource": { "type": "sip-header", "name": "X-Member-Id" }
+}
+```
+
+For calls your integration starts, including web calls, name a variable and pass it with each call:
+
+```json
+POST /traffic-allocations
+{
+  "assistantId": "9d5f9d3a-...",
+  "targets": [
+    { "assistantVersion": "v6", "percentage": 50 },
+    { "assistantVersion": "v7", "percentage": 50 }
+  ],
+  "identitySource": { "type": "variable", "name": "memberId" }
+}
+```
+
+```json
+POST /call
+{
+  "assistantId": "9d5f9d3a-...",
+  "assistantOverrides": { "variableValues": { "memberId": "M-42" } }
 }
 ```
 
