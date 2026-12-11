@@ -88,6 +88,37 @@ The `assistant-request` message isn't retried, even when a `backoffPlan` is set.
   A retry can deliver the same event again, so make your handler safe to process an event more than once. Use the `call.id` field to match events to a call.
 </Note>
 
+### Provider failures
+
+Vapi sends a `provider.failed` message when a voice or transcriber provider fails during a live call. Delivery requires `"provider.failed"` in `assistant.serverMessages`.
+
+| Field | Description |
+| --- | --- |
+| `component` | The component that failed: `voice` or `transcriber`. |
+| `failed.provider` | The provider that failed. |
+| `failed.reason` | The call ended reason code for the provider failure. |
+| `failed.voiceId`, `failed.model` | The voice ID or transcriber model, when available. |
+| `fallback` | The replacement installed on the call, or `null` when none was installed. |
+| `fallback.provider`, `fallback.voiceId`, `fallback.model` | The replacement's provider and, when available, voice ID or transcriber model. |
+| `fallback.source` | Either `customer` for a customer-configured replacement or `vapi` for one selected by Vapi. |
+
+For example, a transcriber failure without a replacement produces this payload (excerpt):
+
+```json
+{
+  "message": {
+    "type": "provider.failed",
+    "component": "transcriber",
+    "failed": {
+      "provider": "deepgram",
+      "model": "nova-3",
+      "reason": "pipeline-error-deepgram-transcriber-failed"
+    },
+    "fallback": null
+  }
+}
+```
+
 ### Function Calling (Tools)
 
 <Info>
@@ -333,6 +364,8 @@ Partial and final transcripts from the transcriber.
 ```
 
 For final-only events, you may receive `type: "transcript[transcriptType=\"final\"]"`.
+
+Final caller transcripts can also include `message.detectedLanguages`, a deduplicated list of canonical language codes reported by the transcriber, such as `["en", "nl"]`. It is omitted from partial/interim and assistant transcripts, and when the provider returns no valid language code. See [Read detected languages](/customization/multilingual#read-detected-languages) for an example and the saved-message metadata.
 
 ### Speech Update
 
