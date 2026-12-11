@@ -516,3 +516,10 @@ test('unreadable consent storage keeps necessary search available and unattribut
     indexName: 'fern_docs_search', query: 'voice', analytics: false, clickAnalytics: false
   });
 });
+
+test('the guard parses in browsers without ES2020 syntax', () => {
+  // A parse failure installs none of the guards, so Fern's Algolia client
+  // would run unguarded. Optional chaining and nullish coalescing are ES2020.
+  assert.doesNotMatch(source, /\?\.(?!\d)|\?\?/);
+  assert.doesNotMatch(source, /Object\.hasOwn\(|queueMicrotask\(/);
+});

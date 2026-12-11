@@ -59,7 +59,7 @@
   function writesInCurrentTask() {
     if (!localConsentWrites) {
       var writes = localConsentWrites = { values: [] };
-      queueMicrotask(function () {
+      Promise.resolve().then(function () {
         if (localConsentWrites === writes) localConsentWrites = undefined;
       });
     }
@@ -77,8 +77,9 @@
       window.Osano('onConsentSaved', function (decision) {
         if (withdrawn) return;
         try {
-          var current = decision || window.Osano.cm?.getConsent();
-          if (current?.ANALYTICS === 'ACCEPT' && current['OPT-OUT'] !== 'ACCEPT'
+          var cm = window.Osano.cm;
+          var current = decision || (cm && cm.getConsent());
+          if (current && current.ANALYTICS === 'ACCEPT' && current['OPT-OUT'] !== 'ACCEPT'
             && current.OPT_OUT !== 'ACCEPT' && navigator.globalPrivacyControl !== true) {
             // Osano may persist immediately before or after the saved callback.
             // Use only record components written by this document in this task.
@@ -90,7 +91,7 @@
       });
     }
     var state = window.vapiDocsConsent && window.vapiDocsConsent.getSnapshot();
-    if (!grant || !state?.analytics) consent();
+    if (!grant || !(state && state.analytics)) consent();
   }
   window.addEventListener('fern-analytics-consent', localConsentSync);
   window.addEventListener('storage', function (event) {
@@ -148,7 +149,8 @@
       credentials.append(name, entry[1]);
     }
     var key = credentials.get('x-algolia-api-key');
-    if (credentials.get('x-algolia-application-id')?.toLowerCase() !== appId || !key || key.length > 512) return false;
+    var application = credentials.get('x-algolia-application-id');
+    if (!application || application.toLowerCase() !== appId || !key || key.length > 512) return false;
     try {
       var decoded = atob(key);
       if (!/^[0-9a-f]{64}/.test(decoded)) return false;
@@ -219,8 +221,8 @@
     if (typeof value !== 'string') throw new TypeError('Unsupported Algolia search encoding');
     try {
       var decoded = JSON.parse(value);
-      if (action && (!Array.isArray(decoded?.requests) || decoded.requests.some(function (request) {
-        return request && Object.hasOwn(request, 'requests');
+      if (action && (!Array.isArray(decoded && decoded.requests) || decoded.requests.some(function (request) {
+        return request && Object.prototype.hasOwnProperty.call(request, 'requests');
       }))) action = undefined;
       return JSON.stringify(object(decoded, action, admitted));
     }
@@ -247,7 +249,8 @@
   }
   function currentSearch(action) { return currentEdit(action) && Date.now() - action.editedAt < 5000; }
   function forgetResult(id) {
-    clearTimeout(results.get(id)?.expiry);
+    var result = results.get(id);
+    if (result) clearTimeout(result.expiry);
     results.delete(id);
   }
   function knownResult(id) {
@@ -256,15 +259,15 @@
     if (result) forgetResult(id);
   }
   function remember(action, admitted, response) {
-    if (!currentSearch(action) || !Array.isArray(response?.results)) return;
+    if (!currentSearch(action) || !Array.isArray(response && response.results)) return;
     response.results.forEach(function (result, index) {
       var token = admitted[index];
-      var id = result?.queryID;
-      if (!token || result?.query !== action.value || !/^[0-9a-f]{32}$/i.test(id) || !Array.isArray(result.hits)) return;
+      var id = result && result.queryID;
+      if (!token || !result || result.query !== action.value || !/^[0-9a-f]{32}$/i.test(id) || !Array.isArray(result.hits)) return;
       var hits = new Map();
       var offset = Math.max(0, (result.page || 0) * (result.hitsPerPage || 0));
       result.hits.slice(0, 100).forEach(function (hit, position) {
-        if (typeof hit?.objectID === 'string' && typeof hit.pathname === 'string') {
+        if (hit && typeof hit.objectID === 'string' && typeof hit.pathname === 'string') {
           hits.set(hit.objectID, { position: offset + position + 1, path: resultPath(hit.pathname + (hit.hash || '')) });
         }
       });
@@ -283,7 +286,7 @@
       if (!Array.isArray(events) || events.length !== 1) return;
       var event = events[0];
       var result = knownResult(event.queryID);
-      var hit = result?.hits.get(event.objectIDs?.[0]);
+      var hit = result && event.objectIDs ? result.hits.get(event.objectIDs[0]) : undefined;
       if (!result || result.query !== action.input.value || event.eventName !== 'search-result-clicked' || event.eventType !== 'click'
         || event.index !== indexName || event.userToken !== result.token
         || !Array.isArray(event.objectIDs) || event.objectIDs.length !== 1
@@ -305,7 +308,7 @@
       if (!info.search && !info.key && !info.insights) return fetch.call(this, input, init);
       var receiver = this;
       var picked = selection;
-      var action = info.search && captureSearch(info, String(init?.method || input?.method || 'GET').toUpperCase());
+      var action = info.search && captureSearch(info, String((init && init.method) || (input && input.method) || 'GET').toUpperCase());
       return (async function () {
         if (info.insights && !picked) return localFetchResponse();
         var request = new Request(input instanceof Request ? input : info.url.href, init);
@@ -446,8 +449,8 @@
       return (!write || selection) && entries.length > 0 && entries.length <= 1000 && entries.every(function (entry) {
         var id = entry[0];
         var record = entry[1];
-        var result = knownResult(record?.[0]);
-        var hit = result?.hits.get(id.slice(indexName.length + 1));
+        var result = knownResult(record && record[0]);
+        var hit = result && result.hits.get(id.slice(indexName.length + 1));
         return id.startsWith(indexName + '_') && Array.isArray(record) && record.length === 2
           && Number.isSafeInteger(record[1]) && hit
           && (!write || hit.path === selection.path && result.query === selection.input.value);
