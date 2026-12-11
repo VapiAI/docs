@@ -18206,6 +18206,12 @@
                 }
               ]
             }
+          },
+          "message": {
+            "type": "string",
+            "description": "This is the message sent to the model as the tool result when this plan rejects a tool call.\n\nIf not set, the model receives \"Tool call rejected based on configured rejection plan\".\nThe text is sent as written; it is not rendered as a template.\nTakes effect only for orgs with the `enable-tool-rejection-custom-message` flag on.\nDo not put secrets here: it is sent to the model and logged.",
+            "example": "The endCall tool call is rejected because the user did not tell an ending phrase yet.",
+            "maxLength": 250
           }
         }
       },
@@ -25150,6 +25156,16 @@
             "enum": [
               "custom-llm"
             ]
+          },
+          "defaultsOmitEnabled": {
+            "type": "boolean",
+            "description": "On live HTTPS calls, send temperature and max_tokens only when the model\nconfiguration sets temperature and maxTokens, respectively.\nThis overrides top-level values from destructured metadata.\nDoes not apply to chat, Evals, WebSocket, or workflow requests.",
+            "default": false
+          },
+          "extraBody": {
+            "type": "object",
+            "description": "Additional top-level request fields for live HTTPS calls. Allowed fields\noverride destructured metadata. Reserved keys: assistant, call, customer,\nfunction_call, functions, max_tokens, messages, metadata, model, n,\nparallel_tool_calls, phoneNumber, store, stream, stream_options,\ntemperature, timestamp, tool_choice, tools. Use defaultsOmitEnabled to omit unset\ntemperature and max_tokens. Null is not a deletion instruction; null\nand empty values may not survive an API read or dashboard publish.\nAn assistant override replaces the saved extraBody entirely. Use {} in an\noverride to clear it.\nDo not include secrets: the assembled request is logged.\nDoes not apply to chat, Evals, WebSocket, or workflow requests.",
+            "additionalProperties": true
           },
           "metadataSendMode": {
             "type": "string",
@@ -56762,6 +56778,28 @@
           }
         }
       },
+      "TrafficAllocationIdentitySource": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "caller-id",
+              "sip-header",
+              "variable"
+            ],
+            "description": "What identifies a caller. 'caller-id' is the caller's phone number, or their SIP username when there is no number. 'sip-header' reads one header of the inbound SIP INVITE, for lines where a contact center or SIP trunk places every call and all calls share one caller ID. A 'sip-header' source applies to inbound phone calls only, and it governs every inbound call to the assistant: one that does not carry the header is never identified by its caller ID instead. It is sent to a version at random each time, and its routing log entry records the miss. Only numbers whose calls arrive over Vapi SIP deliver SIP headers. On a Twilio, Telnyx or Vonage number every inbound call misses, so on an assistant that also answers callers with their own caller IDs, those callers stop staying on one version once a header is named. Outbound and web calls are not affected: an outbound call still stays on one version by the customer it dials. 'variable' reads one of the call's variableValues, such as a member id your integration passes on each call; it is the only source a web call can use, since a web call has no caller ID. A 'variable' source applies to every call, inbound, outbound and web, and a call that does not carry the variable is likewise sent to a version at random with the miss recorded."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "The SIP header to read, such as \"X-Member-Id\", or the variable to read, such as \"memberId\". Required when type is 'sip-header' or 'variable', and not allowed for 'caller-id'. Header names match without regard to case; variable names match exactly. Values are compared with case and whitespace ignored, so \"M-42\" and \"m 42\" are one caller, and a withheld-number value such as \"anonymous\" counts as missing; send a long numeric id as a string. A call where the value is missing or empty is not sticky: it is sent to a version at random, in the proportions of the split."
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
       "TrafficAllocationTarget": {
         "type": "object",
         "properties": {
@@ -56835,6 +56873,18 @@
             "type": "string",
             "description": "The note given when this allocation was created, if any."
           },
+          "repeatCallerStickiness": {
+            "type": "boolean",
+            "description": "Whether repeat callers stick to one version under this allocation. True: callers with a stable identity (phone number or SIP username) always reach the same version. False: every call draws a fresh random selection. Always present on explicit allocations. Absent on follow-latest allocations, which send every call to the newest version, so stickiness does not apply."
+          },
+          "identitySource": {
+            "description": "What identifies a repeat caller under this allocation. Always present on explicit allocations. Absent on follow-latest allocations, which send every call to the newest version.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TrafficAllocationIdentitySource"
+              }
+            ]
+          },
           "targets": {
             "description": "The versions this allocation splits calls across, in position order. Empty for follow-latest allocations.",
             "type": "array",
@@ -56893,6 +56943,18 @@
             "items": {
               "$ref": "#/components/schemas/CreateTrafficAllocationTargetDTO"
             }
+          },
+          "repeatCallerStickiness": {
+            "type": "boolean",
+            "description": "Whether repeat callers stick to one version. When true, callers with a stable identity (phone number or SIP username) always reach the same version within a given split. Set false to draw a fresh random selection for every call, for example when testing a split or when transferred calls share one line. When omitted, keeps the setting of this assistant's most recent explicit allocation, including after a split was stopped (true if it has never had one). Send true to reset it. Only valid on explicit allocations."
+          },
+          "identitySource": {
+            "description": "What identifies a repeat caller under this allocation. Defaults to the caller ID (phone number, or SIP username). Set a 'sip-header' or 'variable' source when your telephony bridges calls so that every call arrives with the same caller ID, which would otherwise send every call to one version. Has no effect while repeatCallerStickiness is false. When omitted, keeps the setting of this assistant's most recent explicit allocation, including after a split was stopped (the caller ID if it has never had one). Send type 'caller-id' to reset it. Only valid on explicit allocations.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TrafficAllocationIdentitySource"
+              }
+            ]
           },
           "expectedCurrentAllocationId": {
             "type": "string",
