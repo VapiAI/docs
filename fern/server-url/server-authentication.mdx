@@ -403,7 +403,71 @@ These rules apply to organizations created on or after 2026-09-23 (UTC). Vapi is
 If you supply the server URL in your API request, your endpoint must authenticate the request itself. Either include the credential in the request's `server.headers` field, or configure the URL on a saved resource so Vapi can attach your org credential.
 </Warning>
 
-For webhooks sent to a server URL supplied in the API request, Vapi also strips credential fields from the payload. Any `apiKey`, `secret`, `password`, `authToken`, or similar field on the embedded `assistant`, `session`, or `chat` object arrives as the string `"[REDACTED]"` rather than its real value. The rest of the payload is unchanged.
+For webhooks sent to a server URL supplied in the API request, Vapi also strips credential fields from the payload. Credential values on the embedded assistant and squad (server `secret`, sensitive header values such as `Authorization`, inline credentials like API keys, tokens, passwords, and client secrets, and tool environment variables) arrive as the string `"[REDACTED]"` rather than their real value. The key stays in place. Headers with custom names are not recognized as credentials, so don't put secrets in them. The rest of the payload is unchanged.
+
+#### Subsystem server URLs
+
+<Note>
+These rules apply to every organization, whatever its creation date. A small number of organizations get extra time and are notified directly. Until then, Vapi still includes their credential with subsystem server URLs supplied in the request. This rollout is separate from the one above.
+</Note>
+
+Vapi does not send your org's stored credentials to a server URL that a request supplies. Your stored credentials are the `secret`, `headers`, and `credentialId` saved in your org, on your assistant, or on a saved tool or other resource. Vapi uses them only for URLs saved in that same configuration.
+
+This applies when a call, chat, or session request supplies a `url` or `credentialId` for a tool, knowledge base, custom voice, handoff or transfer destination, or custom endpointing provider. For example, it can come from `assistantOverrides`, an inline assistant, or a squad. Each of these components has its own `server` block, so its requests go to that block's URL, not to your assistant's webhook URL.
+
+<Warning>
+If a request supplies a server `url` or `credentialId` for a tool, custom voice, or knowledge base, Vapi also withholds your org credential from the requests sent by the stored assistant's own tools, voice, and knowledge base for that call or chat.
+</Warning>
+
+Seven webhook message types can use one of these servers:
+
+- `tool-calls` and `function-call`, to the tool's server
+- `knowledge-base-request`, to the knowledge base's server
+- `voice-request`, to the custom voice's server
+- `handoff-destination-request` and `transfer-destination-request`, to the destination's server
+- `call.endpointing.request`, to the endpointing provider's server
+
+Three kinds of direct request resolve their authentication themselves:
+
+- `apiRequest` tool requests, to the tool's top-level `url` (authenticated by its `headers` and `credentialId`)
+- Model Context Protocol (MCP) tool calls, to the MCP server's URL. This covers tool execution only; the initial tool discovery request isn't covered yet and ships separately.
+- Custom voice requests for the greeting and `say`
+
+This applies when a transient assistant or `assistantOverrides` sets a `url` or `credentialId` on any of these server blocks, or sets the assistant's webhook URL. Overrides that set only `variableValues`, or only a `secret` or `headers` with no `url`, don't trigger it.
+
+What Vapi withholds depends on the request type:
+
+- **Webhook messages** (the first five items above, including `voice-request`): your org credential is withheld when the request goes to a URL that differs from your assistant's webhook URL. Equivalent URLs count as the same.
+- **`apiRequest` tools, MCP tool calls, and the custom voice requests for the greeting and `say`**: Vapi doesn't compare URLs. If the active assistant carries any request-supplied server configuration, your org credential is withheld from these requests, including those of the assistant's saved tools.
+
+On a withheld request:
+
+- your org's `secret`, `headers`, and credential are not sent
+- a `credentialId` in the request is ignored, because it points at a credential stored in your org
+- for webhook messages, the `secret` and `headers` you set in that `server` block are still sent only when nothing stored is merged into the block: an inline assistant or squad whose tools are all inline, or a custom voice in such a body. With `assistantOverrides` on a stored assistant, or a stored tool in the same batch, Vapi drops them too
+- a saved custom voice that the request didn't change keeps its own credential
+- credential values in the assistant and squad objects of webhook payloads arrive as `"[REDACTED]"`. Vapi does not rewrite an `apiRequest` tool's configured body or the arguments sent to an MCP server.
+
+This applies to calls, chats, and sessions. For chats and sessions, a session created with this behavior keeps it on every later turn, including handoffs. For a squad session, Vapi re-checks each stored member on resume, so a stored member you didn't override keeps its credentials. To get a clean session from stored configuration, create a new one; see [Session management](/chat/session-management).
+
+For example, this request starts a call with a stored assistant and appends one inline tool with its own server. Vapi now sends the stored assistant's existing tool requests without your org credential:
+
+```json
+{
+  "assistantId": "YOUR_ASSISTANT_ID",
+  "assistantOverrides": {
+    "tools:append": [
+      {
+        "type": "function",
+        "function": { "name": "lookup_order" },
+        "server": { "url": "https://api.example.com/lookup-order" }
+      }
+    ]
+  }
+}
+```
+
+To keep your org credential on these requests, store the server configuration on the assistant or tool, then reference the stored resource and don't send the `server` block back in an override. Attach a stored tool by ID in `model.toolIds`. If you authenticate an endpoint yourself instead, put the credential in `server.headers` of an inline tool or custom voice, and only in an inline assistant or squad. On a stored assistant with `assistantOverrides`, a `secret` or `headers` sent in the request on a tool or voice webhook is dropped, so use the stored-resource step above.
 
 #### Confirming a withheld send in your logs
 
@@ -413,9 +477,17 @@ When Vapi withholds credentials, it also writes an entry to the call's logs:
 Assistant credentials withheld from <messageType>: this server url came from an assistant this request supplied, not from your org configuration
 ```
 
-Open the call in [**Calls**](/observability/logs/call-logs) under **Logs**. On its **Logs** tab, search for `credentials withheld`. Leave the category filter unset: the entry is not always filed under **Webhook**.
+For a tool, custom voice, or MCP request withheld under [Subsystem server URLs](#subsystem-server-urls), the entry reads:
 
-Vapi writes the entry **on each send** of a message type that is not suppressed. The same entry can repeat within a call. Vapi suppresses it for high-volume message types: `model-output`, `speech-update`, `status-update`, `transcript`, `transcript[transcriptType="final"]`, `voice-input`, and `voice-request`.
+```text
+Assistant credentials withheld from <destination>: this assistant carries server configuration this request supplied
+```
+
+Open the call in [**Calls**](/observability/logs/call-logs) under **Logs**. On its **Logs** tab, search for `credentials withheld`, which matches both entries. Leave the category filter unset: the entry is not always filed under **Webhook**.
+
+For webhook messages, Vapi writes the first entry above **on each send** of a message type that is not suppressed, so it can repeat within a call. Vapi suppresses it for high-volume message types: `model-output`, `speech-update`, `status-update`, `transcript`, `transcript[transcriptType="final"]`, `voice-input`, `voice-request`, and `call.endpointing.request`.
+
+For `apiRequest`, MCP, and custom voice requests, Vapi writes the second entry only when withholding changes what the request carries, and only once per request type and destination origin per call.
 
 <Warning>
 A missing log entry on a suppressed type does **not** mean credentials were sent. Credential withholding always happens on this path; only the log entry is suppressed. Check `end-of-call-report`, `call.artifact.upload`, or the session and chat webhooks. At least one of these is logged on every affected call.
