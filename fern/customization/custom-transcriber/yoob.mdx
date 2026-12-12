@@ -1,0 +1,55 @@
+---
+title: Yoob
+subtitle: Use Yoob speech-to-text as a custom transcriber in Vapi
+description: Stream Vapi call audio to Yoob's real-time speech-to-text over a WebSocket bridge.
+slug: customization/custom-transcriber/yoob
+---
+
+[Yoob](https://yoob.com) offers two speech-to-text models: `yoob-asr-turbo-v1` for low-latency streaming and `yoob-asr-pro-v1` for the highest accuracy. You connect them through a [custom transcriber](/customization/custom-transcriber) endpoint: an open-source WebSocket bridge that forwards call audio to Yoob and returns partial and final transcripts to Vapi.
+
+<Note>A Yoob API key is required. Get one at [app.yoob.com](https://app.yoob.com).</Note>
+
+<Steps>
+  <Step title="Run the bridge">
+    Deploy [vapi-yoob](https://github.com/Yoob-com/vapi-yoob) (Node.js or Docker) somewhere Vapi can reach over `wss`. It keeps only channel 0 (the caller) of Vapi's interleaved audio, resamples it to 16 kHz, and sends `partial` transcripts as well as `final` ones, which Vapi needs for barge-in.
+  </Step>
+  <Step title="Add your key as a credential">
+    Create a [custom credential](/server-url/server-authentication) of type bearer token holding your Yoob API key. The bridge passes it to Yoob and stores no key itself.
+  </Step>
+  <Step title="Point your assistant at it">
+    Choose the model and language in the URL:
+
+    ```json
+    {
+      "transcriber": {
+        "provider": "custom-transcriber",
+        "server": {
+          "url": "wss://your-server.com/transcriber?model=yoob-asr-turbo-v1&language=en",
+          "credentialId": "cred_transcriber_auth_123"
+        }
+      }
+    }
+    ```
+
+    Start a call and your assistant transcribes with Yoob.
+  </Step>
+</Steps>
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| The agent transcribes its own speech | Keep Vapi's default stereo audio. The bridge transcribes channel 0 only |
+| The socket closes immediately with code 1008 | No key reached the bridge. Check the credential on the transcriber |
+| Wrong language on short turns | Set `language` in the URL instead of relying on detection |
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="vapi-yoob bridge" icon="book" href="https://github.com/Yoob-com/vapi-yoob">
+    Source, configuration and tests.
+  </Card>
+  <Card title="Yoob text-to-speech" icon="volume-high" href="/customization/custom-tts/yoob">
+    Use Yoob voices as a custom voice.
+  </Card>
+</CardGroup>
