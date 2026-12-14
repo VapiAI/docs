@@ -98,6 +98,8 @@ Vapi supports multiple SIP trunk configurations, including:
       }'
     ```
     Note the returned Phone Number ID for use in test calls.
+
+    Set `numberE164CheckEnabled` to `false` only when your number isn't in E.164 format (for example, `15551234567` without the leading `+`, or a short local number). See [Phone number formats](#phone-number-formats).
   </Step>
 
   <Step title="Test your SIP trunk">
@@ -154,4 +156,67 @@ Note: Certain providers require phone numbers to be formatted in the proper E.16
   </Step>
 </Steps>
 
+## Phone number formats
 
+Vapi expects phone numbers in E.164 format, such as `+14155551234`. SIP trunks often use other formats: local numbers, short extensions, or providers that want a leading `+` on every outbound number. Two settings control how Vapi handles these cases.
+
+| Setting | Where to set it | Default | What it does |
+| --- | --- | --- | --- |
+| `numberE164CheckEnabled` | The BYO phone number, the `customer` object on a call, and `number` transfer destinations | `true` | Controls whether Vapi requires `number` to be in E.164 format. |
+| `outboundLeadingPlusEnabled` | The `byo-sip-trunk` credential | `false` | Makes outbound calls on the trunk start with a leading `+`. |
+
+### Allow numbers that aren't in E.164 format
+
+With `numberE164CheckEnabled` set to `true`, Vapi only accepts E.164 numbers such as `+14155551234`. Set it to `false` when you need to dial or register a number that isn't in E.164 format, such as `1234` or `+001234567890`.
+
+When the check is off, the `number` can still contain only letters and digits, with an optional leading `+`.
+
+Set the flag on the BYO phone number when you create it:
+
+```json title="BYO phone number"
+{
+  "provider": "byo-phone-number",
+  "name": "Local trunk number",
+  "number": "1234",
+  "numberE164CheckEnabled": false,
+  "credentialId": "YOUR_CREDENTIAL_ID"
+}
+```
+
+Set it on the `customer` object when you place an outbound call to a number that isn't in E.164 format:
+
+```json title="Outbound call to a non-E.164 number"
+{
+  "assistantId": "YOUR_ASSISTANT_ID",
+  "phoneNumberId": "YOUR_PHONE_NUMBER_ID",
+  "customer": {
+    "number": "1234",
+    "numberE164CheckEnabled": false
+  }
+}
+```
+
+The same `numberE164CheckEnabled` setting is available on `number` destinations for the `transferCall` tool.
+
+<Tip>
+  To dial an extension after the call is answered, set `extension` on the `customer` object.
+</Tip>
+
+### Send a leading plus on outbound calls
+
+By default, Vapi doesn't add a leading `+` to outbound numbers. Some providers require a leading `+` on every outbound number. For example, Vonage and Twilio require it.
+
+Set `outboundLeadingPlusEnabled` to `true` on the `byo-sip-trunk` credential so outbound origination attempts include the leading `+`:
+
+```json title="SIP trunk credential"
+{
+  "provider": "byo-sip-trunk",
+  "name": "My SIP trunk",
+  "gateways": [
+    { "ip": "203.0.113.10", "outboundEnabled": true, "inboundEnabled": false }
+  ],
+  "outboundLeadingPlusEnabled": true
+}
+```
+
+Leave the setting off if your provider doesn't need it.
