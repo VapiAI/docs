@@ -66,11 +66,12 @@ For a local preview:
 fern generate --api cli --group cli-sdk --version 1.0.0-beta.1 --preview
 ```
 
-The CLI repository owns its docs, tests and runtime customizations. Its
-`.fernignore` preserves repository-owned files, and Fern Replay carries its
-schema changes across generated pull requests. The customized HTTP runtime is
-protected by `.fernignore` because Replay rejects its embedded test certificate. Keep API naming changes in
-shared source annotations or overrides, not CLI-only aliases.
+See the [CLI customization guide](https://github.com/VapiAI/cli/blob/main/patches/README.md)
+for the runtime and publishing changes preserved by Fern Replay and
+`.fernignore`. Keep command names in shared overrides and remove their
+entries when the corresponding operations leave the public spec. Fern
+can otherwise generate commands with no request or response definitions.
+Keep CLI-specific example fixes in `fern/apis/cli/openapi-overrides.yml`.
 
 ## How to update documentation?
 
