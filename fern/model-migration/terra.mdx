@@ -6,7 +6,7 @@ slug: migrating-from-gpt-4-1/gpt-4-1-to-gpt-5-6-and-gpt-6-1-terra
 ---
 
 <Note>
-Last updated November 2026. This guidance will change as the models evolve, so check this page again before each migration.
+Last updated December 2026. This guidance will change as the models evolve, so check this page again before each migration.
 </Note>
 
 This page is a starting point. It covers the main patterns we saw when we tested 5.6 and 6.1 Terra against GPT-4.1 on several real assistants. Your assistant may behave differently in ways our tests didn't show, so test your own key scenarios before you switch.
@@ -32,61 +32,64 @@ For 5.6 Terra, set `model` to `gpt-5.6-terra` and keep the other settings the sa
 
 ## Prompt habits
 
-We ran GPT-4.1, 5.6 Terra, and 6.1 Terra on the same simulated calls across several real assistants. These are tendencies, not things that happen on every call, ordered by how much they're likely to affect your calls. Each habit applies to both versions. Where one version needs something extra, it's noted under the advice.
+We compared GPT-4.1, 5.6 Terra and 6.1 Terra on simulated calls across several assistants. We also tested 6.1 Terra on a live support assistant. Start with the rules that determine what the assistant does, then tune how it sounds. Check each change on a case where the rule should apply and a similar one where it should stay inactive.
 
-### Match names and triggers exactly
+### Match field names exactly and describe triggers by meaning
 
-- **What we saw:** Terra takes the prompt's names and trigger words more literally than GPT-4.1. When a rule switched languages only if the caller asked for Spanish, it could keep answering in English to a caller who simply spoke Spanish.
-- **For your prompt:** Describe triggers by meaning, for example "if the caller's first message is in Spanish or asks for Spanish", and check that every name in the prompt matches your configuration. This seemed to help in our tests for language switches.
-  - **On 6.1 Terra:** This extends to tool-result fields. It treated verified callers as unverified when the prompt checked a `verified` field and the tool returned `"state": "VERIFIED"`, so name each field exactly as the tool returns it, where the decision is made. This seemed to help in our tests.
+- **What we saw:** Terra can take a trigger literally. A rule to switch languages when the caller asks for Spanish missed callers who simply spoke Spanish.
+- **For your prompt:** Describe the intent and name the exact fields your tools return. For example, “Switch to Spanish if the caller speaks Spanish or asks to use it.”
+  - **On 6.1 Terra:** We saw verified callers turned away because the prompt checked `verified` while the tool returned `"state": "VERIFIED"`. Put the actual field and value in the rule that decides whether to continue.
 
-### Say where each closing step applies
+### Make tool descriptions agree with the prompt and workflows
 
-- **What we saw:** Terra handles closing steps written in one place, such as a closing question, a survey, or a link to send, differently from GPT-4.1, and the two versions go opposite ways. On 5.6 Terra, it can close the call at the end of a branch and skip them, while on 6.1 Terra it can apply them in every branch, even where they don't fit, such as a survey after a transfer.
-- **For your prompt:** Write each closing step once, say exactly where it applies and where it doesn't, and point the branches that use it there, for example "Then send the link and follow # Closing."
-  - **On 6.1 Terra:** Also tie the order to the end-call tool, for example "Call `end_call` only after the caller answers the survey question." This seemed to help in our tests.
-  - **On 5.6 Terra:** To help reduce this, you can replace each branch's "close the call", failures included, with a pointer like the one above.
-
-### Aim for good prompt coverage
-
-- **What we saw:** Neither version invents answers the way GPT-4.1 sometimes did. When the prompt doesn't cover a situation, Terra falls back on something safe instead: it can say it isn't sure, or reach for a person or a callback sooner than the call needed.
-- **For your prompt:** Aim for good coverage of the workflows a call can go down, writing what to say or do, for example "Asking to speed up a refund doesn't qualify: give the expected date." This seemed to help on 5.6 Terra in our tests.
-
-### Write complete tool descriptions
-
-- **What we saw:** Terra gives tool and parameter descriptions more weight than GPT-4.1 did.
-- **For your prompt:** Give every tool and parameter a complete description that agrees with the prompt, for example "The phone number from # Applicant on File, exactly as written there, including the leading +1." This seemed to help in our tests.
-  - **On 6.1 Terra:** It also weighs the text in tool results, and can read out a script a tool returns and then say the prompt's version too. Keep each script in one place, at a step every call passes, for example "Right after the name check, before any transfer, say the notice." This seemed to help in our tests.
-
-### Plan for tool failures
-
-- **What we saw:** Terra follows written steps strictly and in order, more than GPT-4.1, and keeps counted steps, such as "transfer on the third request", exactly.
-- **For your prompt:** Write a fallback line and next step for each tool failure that matters, for example "No payment was made. Would you like me to text you a secure link?" This seemed to help in our tests.
-
-### Plan for warmth
-
-- **What we saw:** Terra sounds plainer than GPT-4.1, with shorter turns and little enthusiasm or filler. It also follows rules that limit acknowledgments, where GPT-4.1 often ignored them.
-- **For your prompt:** Loosen or narrow rules that ban acknowledgments, and when the assistant can't do what was asked, have it explain why, offer one alternative, and say what happens next.
+- **What we saw:** Terra used tool and parameter descriptions to decide which action to take and which values to send. A conflicting instruction elsewhere could change that decision.
+- **For your prompt:** Describe when to call each tool, where each input comes from and what format it requires. For example, “Use the phone number on the verified account, including the country code.” Check that the main prompt, active workflow and instructions in the tool result agree.
+  - **On 6.1 Terra:** We changed a scheduling workflow to offer another date, but the assistant kept transferring callers because the main prompt still required a transfer. Revise the conflicting rule where it appears. Test both an unavailable date and a request that still requires a transfer.
 
 ### Attach only the tools you need
 
-- **What we saw:** Terra looks things up more than GPT-4.1, and can call attached tools the prompt never mentions.
-- **For your prompt:** Attach only the tools the assistant actually needs, for example detach a `finish` tool your prompt says never to call. This seemed to help in our tests.
-  - **On 6.1 Terra:** When you list questions that need no lookup, also name the ones that still do, for example "A PIN reset needs no lookup; card arrival still does." Without that, it can skip a lookup the caller needs. This seemed to help in our tests.
+- **What we saw:** Terra sometimes called tools the prompt never mentioned. In our tests, removing an unused tool prevented unwanted calls to it.
+- **For your prompt:** Review the tools attached to the assistant. If a workflow should never use a tool such as `finish`, remove it from that workflow’s available tools. For tools used only on some requests, spell out when to use them.
+  - **On 6.1 Terra:** Listing only the questions that need no lookup sometimes suppressed necessary lookups too. Give both sides of the rule. “Answer general shipping questions without a lookup. For the caller’s own delivery date, look up the order.”
 
-### Mark lines that must be said exactly
+### Pair each required action with what the caller should hear
 
-- **What we saw:** Terra says sample lines from the prompt word for word more often than GPT-4.1.
-- **For your prompt:** Mark lines that must be said exactly with "Say exactly:", and make sure no other rule contradicts or rewrites them. This seemed to help in our tests.
-  - **On 6.1 Terra:** Also exempt marked lines from general rules like numbers-as-words, which it can apply to a required script. For a line that should vary, describe it, don't quote it.
+- **What we saw:** Terra sometimes ran a tool in silence. In one 6.1 test, a style rule about how to open a call also caused the assistant to skip a required lookup.
+- **For your prompt:** Specify the action and the spoken line in the same step. For example, “For an order status request, call `lookup_order` in your first reply and tell the caller you’re checking the order.”
+  - **On 6.1 Terra:** Limit tone instructions to the spoken words. If the result arrives during the introduction, continue from the result without repeating the hold line.
+  - **On 5.6 Terra:** Give the assistant an explicit line for the first lookup, where we heard silence most often.
 
-### Write the next step after each answer
+### Tell Terra what it can answer from the available information
 
-- **What we saw:** Terra answers what the caller asked and then waits unless a step in the prompt says what comes next, where GPT-4.1 often offered the next step on its own.
-- **For your prompt:** Write the next step after each kind of answer and each tool result, for example "After a successful payment, ask whether there's anything else you can help with." This seemed to help in our tests.
+- **What we saw:** When guidance was missing, Terra sometimes offered a handoff early. On 6.1, repeated warnings against guessing could also produce a disclaimer after a correct answer.
+- **For your prompt:** Cover common requests where the decision is made. State what the available data establishes and what to do when a detail is missing. For example, “Give the shipping date from the order. If there’s no delivery estimate, offer to check tracking.”
+  - **On 6.1 Terra:** Separate answering a question from changing a record. If an order’s status is clear, give it directly. If two orders could match a cancellation request, confirm which one before acting.
 
-### Pair each line with its tool call
+### Define when to transfer and when to close
 
-- **What we saw:** Terra can call a tool without saying anything first, which the caller hears as silence. We rarely saw it claim an action that no tool confirmed.
-- **For your prompt:** Tie the line and the tool call together in one instruction, for example "Say 'Let me transfer you to billing.' and call `transfer_call` in the same response." This seemed to help in our tests.
-  - **On 5.6 Terra:** Also script the line before a call's first lookup, where it went silent most often.
+- **What we saw:** 5.6 Terra sometimes skipped a shared closing step. 6.1 Terra sometimes applied it after a transfer. A rule that counted requests could also conflict with a workflow that kept offering another option.
+- **For your prompt:** Write the closing steps once. Name the paths that use them, the paths that skip them and when to call `end_call`. If a transfer depends on a request count, test the request before the threshold and the one at it.
+  - **On 6.1 Terra:** Distinguish a new request from acceptance of an offer. “When the caller accepts a transfer you offered, transfer them. For a new request, follow the escalation policy.” If a question was interrupted, check what the caller actually heard before interpreting their answer.
+  - **On 5.6 Terra:** Point each eligible branch, including failure paths, to the shared closing steps.
+
+### Give each tool outcome a next step
+
+- **What we saw:** Terra could stop after reporting a tool failure when the prompt gave it no recovery step.
+- **For your prompt:** Say how to handle success, a pending result, an explicit rejection and an unknown outcome. For example, “If the booking is rejected, offer another available time. If the request times out, check the booking status before confirming or trying again.” If no status check exists, explain the uncertainty and follow the approved recovery path.
+
+### Offer a next step the caller can use
+
+- **What we saw:** Terra often answered and waited. A generic instruction to offer help could also lead to repeated suggestions.
+- **For your prompt:** When the caller’s goal is still open, give one feasible next step. For example, “If the requested time is unavailable, offer the closest available slot and ask if it works.”
+  - **On 6.1 Terra:** Account for what the caller already tried. If the online form failed, offer an available assisted route. Keep any required handoff reachable.
+
+### Reserve exact wording for lines that must stay fixed
+
+- **What we saw:** Terra often repeated sample wording. On 6.1, a formatting rule could change a required line, and a question appeared twice when both the tool and the prompt supplied it.
+- **For your prompt:** Mark required lines with “Say exactly” and keep each script in one place. For flexible replies, describe the facts to convey and the decision the caller needs to make.
+  - **On 6.1 Terra:** Exempt fixed lines from general formatting rules. If a returned script already asks for confirmation, wait for the answer. If the script repeats in voice, compare playback with the history the model received. Check for a real interruption or changed digit before treating a difference as transcription noise.
+
+### Tell Terra when acknowledgment helps
+
+- **What we saw:** Terra tended to use shorter, plainer replies than GPT-4.1. Broad bans could suppress useful acknowledgments. On 6.1, requiring a reaction every time produced repetitive openers.
+- **For your prompt:** Describe the situations that deserve acknowledgment. For example, “If the caller describes a failed attempt, acknowledge it briefly in their terms, then offer the next option. For a routine status question, answer directly.”
