@@ -1,0 +1,232 @@
+---
+title: Tool messages
+subtitle: Control what the assistant says when a tool starts, runs slowly, succeeds, or fails
+slug: tools/tool-messages
+description: Reference for default tool message behavior and fields, including timing, conditions, blocking, roles, multilingual content, and server response overrides.
+---
+
+Tool messages are the lines an assistant speaks before, during, or after a tool call. You set them in a tool's `messages` array, in the same way for tools such as [Function tools](/tools/custom-tools), [API Request tools](/tools/api-request), and [MCP tools](/tools/mcp). This page lists every message type and field, and shows how to combine them.
+
+## Tool-specific message behavior
+
+This page describes the default behavior of tool messages. The following tools have different message timing, defaults, or supported types. For exact behavior, see the section for your tool:
+
+- [Client-side Function tools](/tools/client-side-websdk#tool-messages)
+- [DTMF tool](/tools/dtmf/configure#keep-the-assistant-quiet-while-it-presses-keys)
+- [Hang Up tool](/tools/hang-up/configuration#set-the-goodbye-message)
+- [Handoff tool](/squads/handoff/messages-and-rejection#tool-messages)
+- [Query tool](/knowledge-base/using-query-tool#tool-messages)
+- [Send Text tool](/tools/send-text/configure#tool-messages)
+- [SIP Request tool](/tools/sip-request/configure#tool-messages)
+- [Transfer Call tool](/tools/transfer-call/setup#configure-transfer-messages)
+- [Voicemail tool](/tools/voicemail-tool/configure#message-configuration)
+
+## Message types
+
+Every message has a `type` that decides when it plays.
+
+| Type | Plays when | If you don't set it |
+| --- | --- | --- |
+| `request-start` | The tool call starts. Never plays for [async](/tools/custom-tools) tools. | A Function tool can say a default filler message, such as "One moment" or "Hold on a sec". |
+| `request-response-delayed` | Can play when the caller speaks while a tool is still running, or after `timingMilliseconds` if the server has not responded. | If no message is set, a default delayed message can play when the caller speaks; no timed message plays. |
+| `request-complete` | The tool call succeeds. For an async tool, it plays right away without waiting for your server. | The model writes a response from the tool result. |
+| `request-failed` | The tool call fails. Never plays for async tools. | The model writes a response from the error. |
+
+You can add more than one message of the same type. Vapi chooses one eligible message each time the tool runs. For `request-response-delayed`, messages with the same `timingMilliseconds` are variants, and messages with different timings play in stages as the wait grows.
+
+This flowchart shows the default order for a tool that calls your server, such as a Function tool:
+
+```mermaid
+flowchart TD
+    accTitle: Default tool message order
+    accDescr: For an async tool, only request-complete plays, right away. Otherwise, request-start or a default filler plays, request-response-delayed can play while Vapi waits for your server, and then request-complete or request-failed plays. If the matching message isn't set, the model writes the response from the result or the error.
+    A[The model calls the tool] --> B{Is the tool async?}
+    B -- Yes --> C[request-complete plays right away.<br/>request-start, request-response-delayed,<br/>and request-failed don't play.]
+    B -- No --> D[request-start plays,<br/>or a default filler for a Function tool]
+    D --> E[Vapi waits for your server]
+    E -. The caller speaks, or timingMilliseconds passes .-> F[request-response-delayed can play]
+    E --> G{Did the tool call succeed?}
+    G -- Yes --> H{Is request-complete set?}
+    H -- Yes --> I[The assistant says request-complete]
+    H -- No --> J[The model writes a response from the result]
+    G -- No --> K{Is request-failed set?}
+    K -- Yes --> L[The assistant says request-failed]
+    K -- No --> M[The model writes a response from the error]
+```
+
+## Message fields
+
+| Field | Applies to | What it does |
+| --- | --- | --- |
+| `type` | All messages | The message type from the previous table. Required. |
+| `content` | All messages | The text the assistant says. Up to 1,000 characters. |
+| `contents` | All messages | A list of text variants, one per language. Replaces `content` when you set it. See [Set messages for each language](#set-messages-for-each-language). |
+| `conditions` | All messages | Plays the message only when the tool call arguments meet the conditions. See [Play a message only for certain arguments](#play-a-message-only-for-certain-arguments). |
+| `timingMilliseconds` | `request-response-delayed` | How long to wait for your server before the message plays. From 100 to 120,000. |
+| `blocking` | `request-start` | When `true`, the tool call starts only after the assistant finishes the message. Defaults to `false`. |
+| `role` | `request-complete`, `request-failed` | Who the message is from. `assistant` (default) speaks `content` aloud. `system` gives `content` to the model as an instruction. See [Choose between a fixed message and a model-written response](#choose-between-a-fixed-message-and-a-model-written-response). |
+| `endCallAfterSpokenEnabled` | `request-complete`, `request-failed` | When `true`, the call ends after the assistant speaks the message. Defaults to `false`. See [End the call after a message](#end-the-call-after-a-message). |
+
+For the complete schema, see [Create Tool](/api-reference/tools/create) in the API reference.
+
+## Choose between a fixed message and a model-written response
+
+A `request-complete` or `request-failed` message with the default `assistant` role is the only thing the assistant says after the tool finishes. The model isn't asked to respond. If the tool has no message of that type, the model writes the response instead. You get one or the other, not both.
+
+To keep the model in control but steer what it says, set `role` to `system`. Vapi passes `content` to the model as a hint after the tool result, and the assistant speaks the response the model generates.
+
+```json title="Steer the model's response after a failure" wordWrap
+{
+  "messages": [
+    {
+      "type": "request-failed",
+      "role": "system",
+      "content": "The lookup failed. Apologize briefly and offer to take a message instead."
+    }
+  ]
+}
+```
+
+Use an `assistant` message when the wording is fixed and doesn't depend on the tool's result. Use a `system` message when the response needs the result or the error.
+
+## Play a message only for certain arguments
+
+Use `conditions` to play a message only when the arguments the model passed to the tool match. Each condition has a `param`, an `operator`, and a `value`.
+
+| Field | Description |
+| --- | --- |
+| `param` | The name of the tool call argument to check. |
+| `operator` | `eq`, `neq`, `gt`, `gte`, `lt`, or `lte`. |
+| `value` | The value to compare the argument against, as a string. |
+
+The following messages say different things depending on the `priority` argument that the model passes to a tool:
+
+```json title="Messages that depend on an argument" wordWrap
+{
+  "messages": [
+    {
+      "type": "request-start",
+      "content": "I'm flagging this as urgent and checking now.",
+      "conditions": [
+        { "param": "priority", "operator": "eq", "value": "urgent" }
+      ]
+    },
+    {
+      "type": "request-start",
+      "content": "One moment while I check.",
+      "conditions": [
+        { "param": "priority", "operator": "neq", "value": "urgent" }
+      ]
+    }
+  ]
+}
+```
+
+## Wait for a message to finish before the tool runs
+
+By default, a `request-start` message plays while the tool runs. Set `blocking` to `true` when the caller must hear the whole message before the tool starts.
+
+```json title="Finish the message before the tool runs" wordWrap
+{
+  "messages": [
+    {
+      "type": "request-start",
+      "content": "I'm going to look that up now.",
+      "blocking": true
+    }
+  ]
+}
+```
+
+## Silence a message
+
+To stop the assistant from speaking a message, set an empty `content`. This is how you replace the default filler for a tool with no start message:
+
+```json
+{
+  "messages": [
+    { "type": "request-start", "content": "" }
+  ]
+}
+```
+
+In the Dashboard, set **Message Option** to **None** for the message. To have the model write a context-aware start message, see [Dynamic tool messages](/tools/dynamic-tool-messages).
+
+## End the call after a message
+
+Set `endCallAfterSpokenEnabled` to `true` on a `request-complete` or `request-failed` message to end the call once the assistant finishes speaking it. Use it when a tool finishes the conversation, such as a booking tool that confirms the appointment and says goodbye.
+
+```json title="Confirm and hang up" wordWrap
+{
+  "messages": [
+    {
+      "type": "request-complete",
+      "content": "You're all booked. Thanks for calling. Goodbye.",
+      "endCallAfterSpokenEnabled": true
+    }
+  ]
+}
+```
+
+Keep these rules in mind:
+
+- `endCallAfterSpokenEnabled` is ignored when `role` is `system`, because the assistant doesn't speak the content directly.
+- The call ends only after the assistant speaks the message. If the message doesn't play, for example because its `conditions` don't match, the call continues.
+- To let the model decide when to end a call, use the [Hang Up tool](/tools/hang-up) instead. See [Call end reasons](/calls/call-ended-reason) for how each way of ending a call is recorded.
+
+## Set messages for each language
+
+For a multilingual assistant, use `contents` instead of `content`. Each entry sets the text for one language, and the assistant says the variant for the active language. If you don't provide text for a language, Vapi translates the first entry into the active language.
+
+```json title="One start message per language" wordWrap
+{
+  "messages": [
+    {
+      "type": "request-start",
+      "contents": [
+        { "type": "text", "language": "en", "text": "One moment while I check." },
+        { "type": "text", "language": "es", "text": "Un momento, lo reviso." }
+      ]
+    }
+  ]
+}
+```
+
+When you set `contents`, Vapi uses it in place of `content`.
+
+## Return a message from your server
+
+Your server can override the tool's messages for a single call by including a `message` in a tool call result. The `message` is one object, not an array, and its `type` is `request-complete` or `request-failed`. It accepts the same `content`, `role`, and `endCallAfterSpokenEnabled` fields as a tool message.
+
+```json title="Server response with a message" wordWrap
+{
+  "results": [
+    {
+      "toolCallId": "call_abc123",
+      "result": "Appointment confirmed for 3 PM.",
+      "message": {
+        "type": "request-complete",
+        "content": "You're confirmed for 3 PM tomorrow."
+      }
+    }
+  ]
+}
+```
+
+Vapi decides what the assistant says in this order:
+
+| Your server returns | The assistant says |
+| --- | --- |
+| `result` | The `message` of type `request-complete`, if you returned one. Otherwise the tool's `request-complete` message. Otherwise a response from the model. |
+| `error` | The `message` of type `request-failed`, if you returned one. Otherwise the tool's `request-failed` message. Otherwise a response from the model. |
+
+For the full response contract, including `toolCallId`, see [Function tools](/tools/custom-tools#server-response-format-providing-results-and-context).
+
+## Related
+
+- [Function tools](/tools/custom-tools)
+- [Dynamic tool messages](/tools/dynamic-tool-messages)
+- [Hang Up tool](/tools/hang-up)
+- [Handle API Request tool latency and retries](/tools/api-request/reliability)
+- [MCP tool messages and results](/tools/mcp/messages-and-results)
+- [Tool rejection plan](/tools/tool-rejection-plan)

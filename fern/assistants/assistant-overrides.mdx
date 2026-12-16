@@ -161,6 +161,35 @@ For more information about squads, see [Squads](/squads).
 
 An assistant destination on a handoff tool accepts `assistantOverrides`, and a squad destination accepts `squadOverrides`. They change the destination when the call is handed off. For the order that handoff variables are applied in, see [Pass context and variables](/squads/handoff/context-and-variables#variable-extraction).
 
+## Overrides on restricted public keys
+
+A public API key or public JWT is restricted when it sets **Allowed Assistants** (`allowedAssistantIds`) or turns off **Transient Assistant** (`allowTransientAssistant: false`). A restricted key limits the configuration a web call starts with, not only which assistant it starts. When creating a call with `POST /call/web`, which the Vapi Web SDK uses, a restricted key can't send:
+
+- `assistantOverrides` or `squadOverrides` with any field other than `variableValues`
+- an inline `squad` or `workflow`
+
+A key that sets `allowedAssistantIds` also can't start a stored squad or workflow by `squadId` or `workflowId`. That request fails the assistant ID check first, with the `Key doesn't allow assistantId '...'.` message. For more information, see [JWT authentication](/customization/jwt-authentication#403-forbidden-restriction-errors).
+
+Without this limit, anyone who copies the key from your web page could replace a saved assistant's model, prompt, tools, server URL, or credentials for a call billed to your organization.
+
+Unrestricted public keys, private keys, and Dashboard sessions aren't affected. Chats aren't affected either, because they accept only `variableValues`.
+
+<Note>
+This change is rolling out in phases.
+</Note>
+
+A rejected request returns a `403` response with this message:
+
+```text
+Key doesn't allow squads, workflows, or assistant overrides other than variableValues.
+```
+
+To avoid the rejection, use one of these approaches:
+
+- **Move the setting onto a saved assistant.** Set it on the assistant the key uses. If different pages need different settings, save one assistant per variant. If the key sets **Allowed Assistants**, add each variant to that list.
+- **Use variables.** Put per-call values in `assistantOverrides.variableValues` and reference them as `{{name}}` in the assistant's prompt, first message, or other text fields. For more information, see [Variables](/assistants/dynamic-variables).
+- **Move call creation to your server.** Moving it changes the transport: `POST /call` starts a phone or WebSocket call, not a Web SDK call. With your private API key, `POST /call` accepts every supported override. Never send your private API key to a browser or mobile app.
+
 ## Use overrides with a pinned version
 
 The [`assistantVersion`](/api-reference/calls/create#request.body.assistantVersion) field runs the call on a specific published version of a saved assistant. It is separate from `assistantOverrides`, and you can send both. Overrides then apply on top of the pinned version.
@@ -173,6 +202,7 @@ The `assistantVersion` field works only with a saved `assistantId`. A call reque
 - **No tool removal:** Overrides can add or replace tools but not remove saved ones.
 - **Unsupported fields:** `model.toolRefs` is rejected in overrides. Set it on the saved assistant.
 - **Chats:** Chats accept only `variableValues`.
+- **Restricted public keys:** In a web call created with a restricted public key, `variableValues` is the only supported field in `assistantOverrides` and `squadOverrides`. For more information, see [Overrides on restricted public keys](#overrides-on-restricted-public-keys).
 
 ## Related
 

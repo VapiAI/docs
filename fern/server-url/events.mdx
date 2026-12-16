@@ -73,20 +73,53 @@ By default, Vapi doesn't retry a server message request that fails or times out.
 }
 ```
 
-This example makes up to three attempts: the first request, then two retries after 1 second and 2 seconds.
+This example makes up to four requests: the initial request, then three retries with delays of 1 second, 2 seconds, and 4 seconds.
 
 | Field | Description |
 | --- | --- |
 | `type` | `fixed` waits `baseDelaySeconds` between retries. `exponential` starts at `baseDelaySeconds` and doubles the delay on each retry. |
-| `maxRetries` | The total number of attempts, including the first request, from 0 to 10. The default is 0. A value of 0 or 1 means no retries. |
+| `maxRetries` | The maximum number of retries after the initial request. Use a whole number from 0 to 10. Fractions within this range are rounded down. The default is 0 (no retries). A value of `N` allows up to `N + 1` requests. |
 | `baseDelaySeconds` | The base delay, from 0 to 10 seconds. |
 | `excludedStatusCodes` | Response status codes that are not retried. Without this list, any non-2xx response is retried. Timeouts and connection errors are also retried. |
+
+Retries stop if the next attempt couldn't finish within 240 seconds of the first request, counting its backoff delay and full `timeoutSeconds`. With `timeoutSeconds` near 240, no retry runs. This cap applies to retries, not the initial request.
 
 The `assistant-request` message isn't retried, even when a `backoffPlan` is set. The `campaign.predial` message isn't retried either. After a failed response or a timeout, Vapi skips the contact and records `contact.predial-failed`. API Request tools also don't retry after a failed response or a timeout. For more information, see [Handle latency and retries](/tools/api-request/reliability).
 
 <Note>
   A retry can deliver the same event again, so make your handler safe to process an event more than once. Use the `call.id` field to match events to a call.
 </Note>
+
+### Provider failures
+
+Vapi sends a `provider.failed` message when a voice or transcriber provider fails during a live call. Delivery requires `"provider.failed"` in `assistant.serverMessages`.
+
+| Field | Description |
+| --- | --- |
+| `component` | The component that failed: `voice` or `transcriber`. |
+| `failed.provider` | The provider that failed. |
+| `failed.reason` | The call ended reason code for the provider failure. |
+| `failed.voiceId`, `failed.model` | The voice ID or transcriber model, when available. |
+| `fallback` | The replacement installed on the call, or `null` when none was installed. |
+| `fallback.provider`, `fallback.voiceId`, `fallback.model` | The replacement's provider and, when available, voice ID or transcriber model. |
+| `fallback.source` | Either `customer` for a customer-configured replacement or `vapi` for one selected by Vapi. |
+
+For example, a transcriber failure without a replacement produces this payload (excerpt):
+
+```json
+{
+  "message": {
+    "type": "provider.failed",
+    "component": "transcriber",
+    "failed": {
+      "provider": "deepgram",
+      "model": "nova-3",
+      "reason": "pipeline-error-deepgram-transcriber-failed"
+    },
+    "fallback": null
+  }
+}
+```
 
 ### Function Calling (Tools)
 
@@ -333,6 +366,8 @@ Partial and final transcripts from the transcriber.
 ```
 
 For final-only events, you may receive `type: "transcript[transcriptType=\"final\"]"`.
+
+Final caller transcripts can also include `message.detectedLanguages`, a deduplicated list of canonical language codes reported by the transcriber, such as `["en", "nl"]`. It is omitted from partial/interim and assistant transcripts, and when the provider returns no valid language code. See [Read detected languages](/customization/multilingual#read-detected-languages) for an example and the saved-message metadata.
 
 ### Speech Update
 

@@ -59,17 +59,19 @@ Idle messages automatically prompt users during periods of inactivity to maintai
 
 ## How idle messages work
 
-When a user stops speaking, Vapi starts a timer. Based on the configured timeout periods in `customer.speech.timeout` hooks, the assistant will trigger the action, which can be configured to say messages to the user.
+After the assistant finishes speaking, Vapi starts a timer that keeps running until the user speaks. When the timer reaches the `timeoutSeconds` of a `customer.speech.timeout` hook, the assistant runs that hook's actions, such as saying a message to the user.
+
+Each hook's `timeoutSeconds` is measured from the same starting point. A hook set to 10 seconds and a hook set to 20 seconds fire at the 10-second and 20-second marks of the same silence. For an example, see the **End call after 30s of silence** tab in [Advanced configuration](#advanced-configuration).
 
 <CardGroup cols={3}>
   <Card title="Detection" icon="timer" iconType="solid">
-    Timer starts when user stops speaking
+    Timer starts when the assistant finishes speaking
   </Card>
   <Card title="Activation" icon="message" iconType="solid">
     Fetches a message to say to the user
   </Card>
   <Card title="Reset" icon="refresh" iconType="solid">
-    Counter resets when user responds (optional)
+    Trigger count resets when the user speaks, if `triggerResetMode` is `onUserSpeech`
   </Card>
 </CardGroup>
 
@@ -179,7 +181,7 @@ curl -X POST "https://api.vapi.ai/assistant" \
 
 | Option                | Type     | Range           | Default   | Description |
 | --------------------- | -------- | --------------- | --------- | ----------- |
-| `timeoutSeconds`      | number   | 1-1000 seconds  | 7.5       | How long to wait for customer speech before triggering |
+| `timeoutSeconds`      | number   | 2-1000 seconds  | 7.5       | How long to wait for customer speech before triggering. The clock starts when the assistant finishes speaking and runs until the user speaks |
 | `triggerMaxCount`     | number   | 1-10            | 3         | Maximum times the timeout hook triggers per call |
 | `triggerResetMode`    | string   | `never`\|`onUserSpeech` | `never`   | Whether to reset the trigger count when the user speaks |
 
@@ -262,6 +264,89 @@ curl -X POST "https://api.vapi.ai/assistant" \
     ```
   </Tab>
 </Tabs>
+
+## Transfer the caller after a long silence
+
+To hand a silent caller to a person, add a hook that says a message and then runs a `transferCall` tool. This example checks in after 10 seconds of silence and transfers the call after 25 seconds:
+
+```json
+{
+  "hooks": [
+    {
+      "on": "customer.speech.timeout",
+      "options": {
+        "timeoutSeconds": 10,
+        "triggerMaxCount": 1,
+        "triggerResetMode": "onUserSpeech"
+      },
+      "do": [{ "type": "say", "exact": "Are you still there?" }],
+      "name": "silence_check_in"
+    },
+    {
+      "on": "customer.speech.timeout",
+      "options": {
+        "timeoutSeconds": 25,
+        "triggerMaxCount": 1
+      },
+      "do": [
+        { "type": "say", "exact": "I'm going to connect you with a team member." },
+        {
+          "type": "tool",
+          "tool": {
+            "type": "transferCall",
+            "destinations": [
+              {
+                "type": "number",
+                "number": "+14155550100"
+              }
+            ]
+          }
+        }
+      ],
+      "name": "silence_transfer"
+    }
+  ]
+}
+```
+
+The check-in hook sets `triggerResetMode` to `onUserSpeech`. Each time the caller speaks, the check-in's trigger count resets, so the check-in can run again the next time the caller goes quiet. Without it, a caller who answers the first check-in and later goes silent is transferred without a second warning.
+
+A `tool` action takes either an inline `tool`, as shown here, or a `toolId` that points to a saved tool. For destination types and transfer modes, see [Set up the Transfer Call tool](/tools/transfer-call/setup).
+
+<Note>
+  GPT-Live assistants don't run transfers from hooks. See [GPT-Live idle messages](/gpt-live/configuration#idle-messages).
+</Note>
+
+## Add idle messages for a single call
+
+To add idle messages for one call, send the hooks in `assistantOverrides.hooks` when you create the call:
+
+```json
+{
+  "assistantId": "00000000-0000-4000-8000-000000000001",
+  "phoneNumberId": "00000000-0000-4000-8000-000000000002",
+  "customer": { "number": "+14155550100" },
+  "assistantOverrides": {
+    "hooks": [
+      {
+        "on": "customer.speech.timeout",
+        "options": { "timeoutSeconds": 15, "triggerMaxCount": 2 },
+        "do": [{ "type": "say", "exact": "Take your time. I'm still here." }]
+      }
+    ]
+  }
+}
+```
+
+Hooks in an override are added to the assistant's saved hooks. They don't replace them. If the saved assistant already has `customer.speech.timeout` hooks, the saved hooks and the override's hooks all run during the call. Give override hooks names that differ from the saved hooks' names. Hooks with the same name share one trigger count.
+
+To use different idle messages on each call, leave idle hooks off the saved assistant and send them per call. Setting `hooks` to `null` in the override removes every saved hook, including hooks for other events such as `call.ending`. For more information about overrides, see [Assistant overrides](/assistants/assistant-overrides).
+
+## Idle messages and the silence timeout
+
+Idle hooks and the assistant's `silenceTimeoutSeconds` setting are separate. A hook runs the actions you configure, such as a check-in message or an `endCall` tool. The `silenceTimeoutSeconds` setting ends the call and records the `silence-timed-out` ended reason. For more information, see [Call timeout settings](/documentation/assistants/conversation-behavior/call-timeout-settings).
+
+The silence timeout runs at the same time as your idle hooks. If it runs out before a hook's `timeoutSeconds`, the call ends and the hook doesn't run. The silence timeout restarts whenever the caller or the assistant speaks, including when a hook says its message. To make sure every idle hook runs, set `silenceTimeoutSeconds` longer than your longest hook `timeoutSeconds`. For the transfer example above, set it longer than 25 seconds.
 
 ## Multilingual support
 
@@ -408,8 +493,9 @@ Choose timeout duration based on your use case:
 
 - **Generative variability**: Using `say.prompt` produces model-generated text that may vary; use `say.exact` for strict control
 - **Trigger limits**: `triggerMaxCount` caps how many times the timeout hook fires per call (1-10)
-- **Timeout range**: `timeoutSeconds` supports 1-1000 seconds (default ~7.5s); account for processing delays
+- **Timeout range**: `timeoutSeconds` supports 2-1000 seconds (default ~7.5s); account for processing delays
 - **Processing delays**: Allow 2-3 seconds of audio processing time when choosing timeout values
+- **Simulations**: Simulations remove `customer.speech.timeout` hooks from the assistant, so the assistant doesn't prompt the AI tester when it pauses. To test idle messages, set `targetOverrides.hooks` on the scenario. See [Hooks and call endings](/observability/simulations-advanced#hooks-and-call-endings)
 
 ## Next steps
 
