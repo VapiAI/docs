@@ -8,10 +8,20 @@
         "parameters": [],
         "requestBody": {
           "required": true,
+          "description": "To copy a saved assistant in the current organization, send a JSON body with only the copy name and `duplicateFromId` (the source assistant UUID). Duplication requires Assistant Read and Create permissions. The copy keeps the source guardrail plan. Like a read of the assistant, it omits `serverUrlSecret` and every `server.secret`, including those of tools and hooks. Sources with inline credentials require organization credential references before they can be copied.",
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CreateAssistantDTO"
+              },
+              "examples": {
+                "duplicate": {
+                  "summary": "Duplicate a saved assistant",
+                  "value": {
+                    "name": "Support (Copy)",
+                    "duplicateFromId": "11111111-1111-4111-8111-111111111111"
+                  }
+                }
               }
             }
           }
@@ -3287,6 +3297,48 @@
                       "vonage": "#/components/schemas/VonagePhoneNumber",
                       "vapi": "#/components/schemas/VapiPhoneNumber",
                       "telnyx": "#/components/schemas/TelnyxPhoneNumber"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or Vapi phone number provisioning failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "statusCode",
+                    "message"
+                  ],
+                  "properties": {
+                    "statusCode": {
+                      "type": "integer"
+                    },
+                    "message": {
+                      "oneOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "PHONE_NUMBER_AREA_CODE_UNAVAILABLE",
+                        "PHONE_NUMBER_INVENTORY_UNAVAILABLE"
+                      ]
                     }
                   }
                 }
@@ -20661,6 +20713,10 @@
           "loggingPath": {
             "type": "string",
             "description": "This is the path where the call logs will be uploaded. This is only used if you have provided S3 or GCP credentials on the Provider Credentials page in the Dashboard.\n\nIf credential.s3PathPrefix or credential.bucketPlan.path is set, this will append to it.\n\nUsage:\n- If you want to upload the call logs to a specific path, set this to the path. Example: `/my-assistant-logs`.\n- If you want to upload the call logs to the root of the bucket, set this to `/`.\n\n@default '/'"
+          },
+          "callReportPath": {
+            "type": "string",
+            "description": "This is the folder where the end-of-call report (`<callId>.json`) will be uploaded. This is only used if you have provided storage credentials on the Provider Credentials page in the Dashboard.\n\nIf credential.s3PathPrefix, credential.bucketPlan.path or (for `aws` role credentials) credential.bucketPlan.pathPrefix is set, this will append to it.\n\nUsage:\n- If you want to group reports per call, set this per call in `assistantOverrides.artifactPlan.callReportPath`. Example: `vapi/call/my-customer`.\n- If you want to build the folder from call data, use Liquid variables from `assistantOverrides.variableValues`, `customer`, `phoneNumber` or `transport`. Example: `vapi/call/{{customerId}}` with `variableValues: { \"customerId\": \"c-123\" }` uploads to `vapi/call/c-123/<callId>.json`.\n\nIf a variable is missing or renders empty, or the folder has a `.` or `..` segment or Liquid syntax coming from a variable's value, the report is uploaded to `vapi/call` instead. Time variables such as `{{date}}` render when the report is uploaded, which can happen more than once per call. With zero data retention, a later upload can use the assistant's folder or `vapi/call`.\n\nFor squads, the first member's `artifactPlan` and the call's `assistantOverrides` are used.\n\n@default 'vapi/call'"
           }
         }
       },
@@ -57649,6 +57705,12 @@
               "vapi"
             ]
           },
+          "numberDesiredAreaCode": {
+            "type": "string",
+            "description": "A three-digit US area code, or \"any\" to provision an available local number in the 50 states or D.C. if any-area provisioning is enabled for your organization.",
+            "minLength": 3,
+            "maxLength": 3
+          },
           "id": {
             "type": "string",
             "description": "This is the unique identifier for the phone number."
@@ -57704,12 +57766,6 @@
                 "$ref": "#/components/schemas/Server"
               }
             ]
-          },
-          "numberDesiredAreaCode": {
-            "type": "string",
-            "description": "This is the area code of the phone number to purchase.",
-            "minLength": 3,
-            "maxLength": 3
           },
           "sipUri": {
             "type": "string",
@@ -58143,7 +58199,7 @@
           },
           "numberDesiredAreaCode": {
             "type": "string",
-            "description": "This is the area code of the phone number to purchase.",
+            "description": "A three-digit US area code, or \"any\" to provision an available local number in the 50 states or D.C. if any-area provisioning is enabled for your organization.",
             "minLength": 3,
             "maxLength": 3
           },
@@ -71358,6 +71414,7 @@
               "assistant.model.responseSucceeded",
               "assistant.model.responseFailed",
               "assistant.model.responseEmpty",
+              "assistant.model.responseIncomplete",
               "assistant.model.toolCallsReceived",
               "assistant.model.reconnecting",
               "assistant.model.cleanup",
