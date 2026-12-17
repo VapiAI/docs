@@ -50,9 +50,9 @@ pip install -e /fern/.preview/fern-python-sdk
 The `cli-sdk` group in `fern/apis/cli/generators.yml` generates `VapiAI/cli`
 from the same OpenAPI definition, naming overrides, and parameter-description
 overlay as the server SDKs. Its separate API workspace adds public-client
-OAuth with PKCE and a staging default server; the other SDK groups retain their
-existing authentication. Promote the CLI issuer, public client, resource and
-server together after live OAuth acceptance.
+OAuth with PKCE and the production API; the other SDK groups retain their
+existing authentication. Keep the CLI issuer, public client, resource and
+server aligned when changing environments.
 
 Run **Release CLI** with an explicit version to open a generated CLI pull
 request, just like the SDK release workflows. Generation does not publish a
