@@ -23,6 +23,8 @@ If the scenario has [tool mocks](/observability/simulations-advanced#mock-tool-r
 
 An assistant with a handoff tool is refused before any audio plays, because a handoff would mix two transcribers into one score. Replay against an assistant without handoff tools.
 
+An assistant with a recording consent plan is also refused before any audio plays.
+
 ## How it works
 
 A recording replay scenario is a [**scenario**](/observability/simulations-overview#key-concepts) with a recording and an answer key. When a run starts:
@@ -35,7 +37,8 @@ There is no AI tester and no AI judge. The score is calculated by fixed rules, s
 
 The assistant runs with its own configuration, so the result reflects the transcriber model, language, keyterms, and endpointing you actually use. For the replay call, Vapi changes only what a replay needs:
 
-- The assistant waits for the caller instead of speaking first.
+- The assistant waits for the caller instead of speaking first, and its first message isn't spoken. Its first reply comes from the model, so it never mutes the recording.
+- Idle messages aren't spoken, so a quiet stretch in the recording doesn't trigger one.
 - Interruptions are on, so the recording is never muted while the assistant speaks.
 - The silence timeout and maximum duration are set to your organization's simulation time limit, so the assistant doesn't hang up during a pause in the recording.
 - The call records no audio.
@@ -205,7 +208,7 @@ A run item passes when every required evaluation holds and every required key va
       }'
     ```
 
-    A replay runs only in voice mode (`vapi.websocket`) and only against a single assistant. It can't target a squad or a [**GPT-Live**](/gpt-live/overview) assistant, and it can't be an inline `scenario` in the run request: save the scenario first, then run it by `simulationId` or `scenarioId`.
+    A replay runs only in voice mode (`vapi.websocket`) and only against a single assistant. It can't target a squad or a [**GPT-Live**](/gpt-live/overview) assistant. You can also send a replay as an inline `scenario` in the run request, without saving it first. An inline replay gets the same checks as a saved scenario.
 
     In the Dashboard, run or rerun a suite that contains replays the same way as any suite: choose **Voice** and an assistant. A chat run or a squad target is refused.
 
@@ -316,7 +319,6 @@ A replay places one call, to the assistant under test, and it's billed like any 
 
 | Issue | What to check |
 | -- | -- |
-| `400 An inline scenario cannot use transcriptReplay.` | Save the scenario, then run it by `simulationId` or `scenarioId`. |
 | `400` saying a replay runs only as a voice simulation, only against an assistant, or can't target a GPT-Live assistant | Use `"transport": { "provider": "vapi.websocket" }` (**Voice** in the Dashboard) and a single assistant that doesn't use GPT-Live. |
 | `400` asking you to use `answerKeyUrl` | HIPAA, PCI, or zero data retention applies. Host the answer key and pass `answerKeyUrl`. |
 | `400 evaluations[0].metric is only available on a scenario with transcriptReplay.` | `metric` evaluations work only on recording replay scenarios. |

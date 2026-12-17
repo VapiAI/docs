@@ -21,7 +21,7 @@ A caller's total voice-to-voice latency is roughly the sum of all five stages, p
 
 ## Per-turn latency on a call
 
-Each call records one latency entry per turn in `artifact.performanceMetrics.turnLatencies`. The call's **Latency Summary** tab, the [**Traffic** tab](/assistants/versioning/traffic-tab), and [simulation latency limits](/observability/simulations-advanced#set-latency-limits) are all built from these entries. [GPT-Live](/gpt-live/overview) assistants don't record these entries yet; measure their latency from the call's timestamps, as described in [testing GPT-Live](/gpt-live/testing#latency).
+Each call records one latency entry per turn in `artifact.performanceMetrics.turnLatencies`. The call's **Latency Summary** tab, the [**Traffic** tab](/assistants/versioning/traffic-tab), and [simulation latency limits](/observability/simulations-advanced#set-latency-limits) are all built from these entries. [GPT-Live](/gpt-live/overview) calls record a different set of measurements; see [GPT-Live latency](#gpt-live-latency).
 
 | Field | Starts when | Ends when |
 | --- | --- | --- |
@@ -45,6 +45,16 @@ Keep these points in mind when you read the numbers:
 
   When `transcriberLatency` is unmeasured, `turnLatency` isn't a real measurement either: it leaves that interval out, or counts it from when the speech started.
 - **Averages count every turn.** The call's `modelLatencyAverage`, `voiceLatencyAverage`, and other averages divide by every entry, including those zeros. Simulation latency limits leave out turns that list the metric in `unmeasured`, so a simulation's result can be higher than the call's average for the same call. The `artifact.performanceMetrics.turnLatencyUnmeasuredTracked` field is `true` on calls recorded with `unmeasured`. On those calls, an entry without the `unmeasured` list had every component measured. On older calls, which don't have `turnLatencyUnmeasuredTracked`, simulation latency limits drop a `0` for `modelLatency` or `voiceLatency` and take no `transcriberLatency` or `endpointingLatency` values at all.
+
+## GPT-Live latency
+
+GPT-Live calls record latency in `artifact.performanceMetrics` on the call and in the [end-of-call report](/server-url/end-of-call-report). Each entry in `turnLatencies` has `turnLatency`, the time from the end of the caller's speech to the start of the reply. The classic stage fields, such as `modelLatency` and `voiceLatency`, aren't recorded.
+
+When a turn hands work to the reasoner, its entry also has `gptLive.handoffs`. Each handoff records its `durationMs`, its `outcome`, the `reasonerSteps` it ran, and the `toolCalls` it made, each with its own `durationMs` and `outcome`. A handoff that can't be matched to a turn is listed in `performanceMetrics.gptLive.unmatchedHandoffs`.
+
+`performanceMetrics.gptLive` also has `handoffLatencyAverage`, `reasonerStepLatencyAverage`, and `toolLatencyAverage`. Averages leave out timings that weren't measured.
+
+The call's **Latency Summary** in Call Logs shows this breakdown, and Boards can chart average handoff, reasoner step, and tool latency. [Simulation latency limits](/observability/simulations-advanced#set-latency-limits) are still skipped for GPT-Live assistants.
 
 ## What the displayed latency measures
 
