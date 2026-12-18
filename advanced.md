@@ -63,7 +63,7 @@ workflow when the release gates are satisfied.
 For a local preview:
 
 ```sh
-fern generate --api cli --group cli-sdk --version 1.0.0-beta.1 --preview
+fern generate --api cli --group cli-sdk --version 1.0.0 --preview
 ```
 
 See the [CLI customization guide](https://github.com/VapiAI/cli/blob/main/patches/README.md)
