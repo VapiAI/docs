@@ -1,21 +1,23 @@
 ---
 title: Call Health improvements
 subtitle: Turn a Call Health issue into a drafted fix, apply it, and see whether it worked
-description: Ask Call Health to draft a fix for one or more of an assistant's issues. Read the steps, apply them, report them done, and compare calls before and after.
+description: Request Call Health improvements through the API or MCP, set configuration locks and writing advice, report applied steps, compare results, and handle limits and errors.
 slug: observability/call-health-improvements
 ---
 
+A Call Health improvement is a drafted fix for one or more of an assistant's Call Health issues, written as ordered steps you apply and report.
+
 <Note>
-**Private beta.** Improvements need approval: Vapi turns them on for your organization. There's no dashboard for improvements yet. You use them through the API, and soon through the [Vapi MCP server](#mcp).
+**Private beta, US only.** Improvements must be turned on for your organization, and during the beta they're available in the US region only. There's no dashboard for improvements yet: use the API or the [Vapi MCP server](#use-improvements-from-the-vapi-mcp-server).
 </Note>
 
 ## Request access
 
-[**Join the improvements beta**](https://forms.gle/zbVnh1jrdkL1NnoC8). Tell us your org ID and what you want to fix, and we'll turn improvements on for your organization. Joining means you're open to giving us feedback as you use it.
+To join the beta, [request access with the improvements beta form](https://forms.gle/zbVnh1jrdkL1NnoC8). Give your org ID and what you want to fix. Joining means you're open to giving us feedback as you use it.
 
-If a request just answered `403` and sent you here, see [I got a 403](#i-got-a-403).
+If a request returned `403` and linked you here, see [Troubleshoot a 403 response](#troubleshoot-a-403-response).
 
-{/* verify: the routes below are served from `/api-extended`, not the public `/api` the API reference is built from, so this page does not link to the reference. VapiAI/vapi#31673 moved them there from `/api-alpha`; it merged 2026-12-17 and reaches production with the next daily release. Until then, production lists them in `/api-alpha`. */}
+## How improvements work
 
 Call Health finds **issues** in an assistant's calls: something that keeps going wrong, with the calls it went wrong on. An **improvement** is one effort to fix one assistant, about one or more of those issues.
 
@@ -25,7 +27,7 @@ If the draft isn't right, ask again. Each ask adds a **version** to the improvem
 
 ## Before you start
 
-- Your organization uses Call Health and has improvements turned on. See [Access and errors](#access-and-errors).
+- Your organization uses Call Health in the US region and has improvements turned on. For more information, see [Access and errors](#access-and-errors).
 - Use your private API key, or a dashboard user's token. Starting an improvement or asking again needs permission to update issues and to read assistants, calls and tools.
 - You need the assistant's id and the ids of the issues to fix. `GET /call-health/assistant/{id}/issue` lists an assistant's issues.
 - The assistant needs a published version. A draft is written against it.
@@ -70,7 +72,7 @@ Some rules follow from how the platform reads settings:
 
 Your team approved one model, and fixes shouldn't change it. Create a lock:
 
-```json
+```http
 POST /call-health/configuration-lock
 {
   "lockedLever": "model",
@@ -80,11 +82,11 @@ POST /call-health/configuration-lock
 
 The answer is `201`, with the lock's `id` and an empty `attachedToAssistantIds`. Attach it to the assistant:
 
-```json
+```http
 POST /call-health/constraint-attachment
 {
-  "assistantId": "9d5f9d3a-...",
-  "configurationLockId": "c41d..."
+  "assistantId": "00000000-0000-4000-8000-000000000001",
+  "configurationLockId": "00000000-0000-4000-8000-000000000002"
 }
 ```
 
@@ -94,7 +96,7 @@ If the lock holds back every fix the draft can find, you get a version with the 
 
 ### Writing advice
 
-```json
+```http
 POST /call-health/writing-advice
 {
   "adviceText": "Our callers are older. Prefer slower, shorter sentences over new tools."
@@ -124,11 +126,11 @@ Constraints can't be edited. To change one, create a new one, attach it, and det
 
 Name the assistant, 1 to 20 of its open issues, and optionally what you want in your own words (up to 8,192 characters):
 
-```json
+```http
 POST /call-health/improvement
 {
-  "assistantId": "9d5f9d3a-...",
-  "issueIds": ["4b1e7c20-..."],
+  "assistantId": "00000000-0000-4000-8000-000000000001",
+  "issueIds": ["00000000-0000-4000-8000-000000000003"],
   "requestText": "Callers who ask to reschedule get transferred instead of rescheduled."
 }
 ```
@@ -141,7 +143,7 @@ A `404` means an issue isn't one of this assistant's. A `422` means an issue isn
 
 Drafting runs in the background. Poll the version until its `state` changes:
 
-```
+```http
 GET /call-health/improvement/{id}/versions/v1
 ```
 
@@ -189,12 +191,12 @@ Every field is always present. A field with no value is `null`, never left out.
 
 Call Health doesn't change your assistant or tools. Make each change with the usual assistant and tool routes, then report what you did, so Call Health knows which calls ran with the fix:
 
-```json
+```http
 PATCH /call-health/improvement/{id}/versions/v1
 {
   "steps": [
-    { "id": "e2a1...", "appliedAssistantVersionId": "7c0f..." },
-    { "id": "f913...", "appliedExternallyAt": "2026-12-18T17:00:00Z" }
+    { "id": "00000000-0000-4000-8000-000000000004", "appliedAssistantVersionId": "00000000-0000-4000-8000-000000000005" },
+    { "id": "00000000-0000-4000-8000-000000000006", "appliedExternallyAt": "2026-12-18T17:00:00Z" }
   ]
 }
 ```
@@ -210,6 +212,8 @@ Each entry names a step and gives one field, depending on the kind of step:
 One request takes 1 to 50 steps, each at most once, and records all of them or none. The answer is the version in full. Sending what's already recorded changes nothing, so retrying is safe.
 
 The report is refused with a `422` when a saved version still holds one of the step's placeholders, or when the version isn't newer than the one the draft was written against. The message says what was expected.
+
+Improvements and their versions can't be deleted. To stop working on one, leave its remaining steps undone; to take back a step you applied, revert the change and report it undone.
 
 ## See whether it worked
 
@@ -227,7 +231,7 @@ Each issue and each step also has its own `result`. `byAssistantVersion` splits 
 
 When a draft isn't right, ask for another version:
 
-```json
+```http
 POST /call-health/improvement/{id}/versions
 {
   "changeRequestReason": "smaller_change",
@@ -254,7 +258,7 @@ Starting an improvement and asking again take no idempotency key. If a request t
 
 Two limits apply to each organization:
 
-- **2 versions drafting at once.**
+- **Two versions drafting at once.**
 - **60 versions asked for in any 24 hours.** The window rolls. It isn't a calendar day, so a slot frees when the oldest request in it turns 24 hours old.
 
 At either limit, the request is refused with `429` and nothing is written. The body holds `code` (`CALL_HEALTH_IMPROVEMENT_DRAFTING_LIMITED` or `CALL_HEALTH_IMPROVEMENT_DAILY_LIMITED`), `limit`, `message` and `retryAfterSeconds`, and the `Retry-After` header holds the same seconds.
@@ -267,27 +271,28 @@ Improvements are behind two switches, and every improvement route answers the sa
 
 | Status | When |
 | --- | --- |
-| `404` | Your organization doesn't use Call Health. |
+| `404` | Your organization doesn't use Call Health, or the request went to a region outside the US. |
 | `403` | Your organization uses Call Health, but improvements aren't turned on. The message starts with "Call Health improvements are not enabled for your organization" and links to [Request access](#request-access). A `403` also means the key or user lacks a permission the route needs. |
-| `503` | Vapi couldn't check whether your organization uses Call Health. Nothing was done. Try again shortly. |
+| `503` | Whether your organization uses Call Health couldn't be checked. Nothing was done. Try again shortly. |
 
-{/* verify: the 403 message links here once VapiAI/vapi OBS-389 ships; until then it ends "This feature is in beta, rolling out to select organizations." */}
-
-{/* verify: ACCESS.md says pods in regions that cannot reach the App DB (EU and AU) answer 404 before the read. Confirm with Steve whether to say "US only" here. */}
-
-## I got a 403
+## Troubleshoot a 403 response
 
 A `403` with the message "Call Health improvements are not enabled for your organization" means your organization already uses Call Health, but isn't in the improvements beta yet. Nothing was written.
 
-To get in, [join the improvements beta](https://forms.gle/zbVnh1jrdkL1NnoC8) with the org ID the request was made from. Once we turn improvements on, the same request works; there's nothing to change on your side.
+To join, [request access](#request-access) with the org ID the request was made from. Once improvements are turned on, the same request works with no change on your side.
 
 A `403` with a different message means the API key or user is missing a permission the route needs, such as reading calls or tools. Use your private API key, or ask an admin of your organization.
 
-## MCP
+## Use improvements from the Vapi MCP server
 
-Tools for every route on this page are coming to the [Vapi MCP server](/sdk/mcp-server): asking for an improvement and asking again, reading versions and limits, reporting steps, and managing locks, writing advice and attachments. An AI assistant connected to it can then do all of this for you. This page will list the tools when they ship.
+The [Vapi MCP server](/sdk/mcp-server) has two tools that cover every route on this page, once improvements are turned on for your organization:
 
-{/* verify: OBS-331 builds these tools; replace this section with the tool names once it merges. Check the MCP page slug with `fern check`. */}
+| Tool | What it does |
+| --- | --- |
+| `read_call_health_improvements` | Reads improvements, versions, limits, configuration locks, writing advice, and attachments. With `{ "resource": "guide" }`, it returns the concepts and the request body of every write. |
+| `write_call_health_improvements` | Requests an improvement or another version, reports steps, and creates, deletes, attaches, or detaches constraints. `operation` names the write, such as `request_improvement`, `report_steps`, or `attach_constraint`. |
+
+Both tools are listed with the server's Call Health tools. On a local server, set `VAPI_MCP_CALL_HEALTH=true` to list them. An assistant connected to the server can then request a fix, read it, and report the steps it applied.
 
 ## Next steps
 
