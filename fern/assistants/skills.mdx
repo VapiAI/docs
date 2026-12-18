@@ -1,0 +1,330 @@
+---
+title: Skills for assistants
+subtitle: Keep the prompt short and load each procedure only when a call needs it
+description: Create skills that load procedures and tools only when a call or chat needs them. Attach skills to assistants, pin versions, roll back changes, and test loading.
+slug: assistants/skills
+---
+
+<Note>
+**Private beta.** Skills are available by invitation only. To request access, [join the waitlist](https://forms.gle/CySb7iQ4Pzi2f9CWA).
+</Note>
+
+As an assistant takes on more jobs, its system prompt fills with procedures that only matter on some calls: how to reschedule, how to handle a refund, how to verify a caller. The model reads all of it on every turn, so a long prompt costs tokens on every call and buries the steps the model needs right now.
+
+A **skill** packages one procedure: its instructions, and optionally the tools that procedure uses. The assistant keeps a short system prompt and a list of its skills, and loads a skill's instructions only when the conversation needs them.
+
+- **Fewer tokens per call.** Every turn includes only each skill's name, description, and the names of the tools it holds. A skill's instructions are added once, when the skill loads.
+- **Better adherence.** The model reads the steps right before it acts on them. A skill can also hold its tools back until it loads, so the model has to load the procedure before it can use those tools.
+- **Modular editing.** Each skill is edited and versioned on its own. Change one procedure without touching the system prompt or the other skills, and choose when each assistant picks up the change.
+
+Nothing changes for an assistant until you attach a skill.
+
+<Info>
+GPT-Live assistants don't load these skills. They use [reasoner skills](/gpt-live/skills), which you configure on the assistant's reasoner. [Agent skills](/agent-skills) are also separate. They help AI coding assistants build with Vapi.
+</Info>
+
+## When to use a skill
+
+Keep anything that applies to every turn in the system prompt: who the assistant is, its tone, and rules such as "never read out a full card number." Move a procedure into a skill when it:
+
+- applies to some calls, not most
+- has its own steps, rules, or tools
+- is long enough that reading it on every turn costs more than loading it when needed
+
+The examples on this page use a dental clinic's front-desk assistant:
+
+| Content | Where it goes |
+| --- | --- |
+| Greeting, tone, identity, privacy rules | System prompt |
+| Moving an appointment: find the booking, offer times, confirm, move it | `reschedule-appointment` skill |
+| Answering billing questions: balances, payment plans, refunds | `billing-questions` skill |
+
+Group by job. A skill for each conversational step ("ask for the date," "ask for the name") splits one procedure into pieces that always load together. A skill that covers everything is just the system prompt again.
+
+## How a skill loads during a call
+
+When a call starts, an assistant that has skills gets two additions:
+
+- **A skills catalog** at the end of the system prompt. It lists each skill's name and description, and the tools it holds. It tells the model to load the matching skill before acting on a request, and never to mention skills to the caller.
+- **A `load_skill` tool** that takes a skill's name.
+
+For the clinic assistant, the catalog lists:
+
+```text
+- reschedule-appointment: Use when the caller wants to move an existing appointment to another day or time. (unlocks: lookup_availability, move_appointment)
+- billing-questions: Use when the caller asks about a bill, a balance, a payment plan, or a refund.
+```
+
+When the conversation matches a skill, the model calls `load_skill` with its name. The tool result contains the skill's instructions, with [variables](/assistants/dynamic-variables) such as `{{customer.number}}` filled in. The model then follows those instructions. Loading a skill doesn't call your server or take any action.
+
+The instructions stay in the conversation for the rest of the call. If the model loads the same skill again, it gets a short note that the skill is already loaded. Skills work the same way in chats.
+
+### Tools a skill holds
+
+A skill can **hold** tools. Until a skill that holds the tool loads, the tool is hidden from the model and any call to it is refused. The refusal names the skill to load, so the model can load the skill, read the steps, and call the tool again.
+
+Hold a tool when its action must follow a procedure, such as moving an appointment or issuing a refund.
+
+- A skill holds tools by name. The assistant still needs those tools attached as usual, in `model.toolIds` or `model.tools`.
+- When several skills hold the same tool, loading any one of them makes it available.
+- Tools that no skill holds are always available. Leave tools such as `endCall` or a transfer unheld, so ending or transferring a call never depends on loading a skill first.
+- On speech-to-speech models, such as [OpenAI Realtime](/openai-realtime), held tools stay visible to the model, but calls to them are still refused until the skill loads.
+
+Holding a tool makes the model read the procedure before it acts. It doesn't check the action itself, so your server should still reject requests it shouldn't carry out.
+
+### When instructions are included in full
+
+In two cases, every attached skill's full instructions are added to the system prompt instead of the catalog, and no tool is held back:
+
+- The model provider doesn't support tool calls, such as `runpod` or `inflection-ai`.
+- Skills are turned off for your organization. See [Private beta access](#private-beta-access).
+
+The assistant's **Skills** tab in the dashboard shows when instructions are included in full.
+
+## Create a skill
+
+Create a skill in the dashboard or with the API. A new skill has no effect until you attach it to an assistant.
+
+<Tabs>
+  <Tab title="Dashboard">
+    <Steps>
+      <Step title="Open Skills">
+        In the [Dashboard](https://dashboard.vapi.ai), select **Skills** under **Build**. The page appears for organizations in the beta.
+      </Step>
+      <Step title="Start a new skill">
+        Select **Create skill**. To start from an existing `SKILL.md` file, select **Import SKILL.md** instead. See [Import a SKILL.md](#import-a-skillmd).
+      </Step>
+      <Step title="Fill in the skill">
+        - **Skill name**: a lowercase, hyphenated name such as `reschedule-appointment`. The model loads the skill by this name.
+        - **When to use it**: the description the model reads to decide when to load the skill.
+        - **Instructions**: the procedure, in Markdown.
+        - **Tools this skill holds** (optional): tools the model can't call until this skill loads. Choose saved tools, or type the function name of a tool an assistant defines inline.
+      </Step>
+      <Step title="Create the skill">
+        Select **Create skill**.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="API">
+    Create a skill with `POST /skill`:
+
+    ```bash
+    curl -X POST https://api.vapi.ai/skill \
+      -H "Authorization: Bearer $VAPI_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "name": "reschedule-appointment",
+        "description": "Use when the caller wants to move an existing appointment to another day or time.",
+        "content": "## Steps\n1. Confirm the caller by name and date of birth.\n2. Call lookup_availability for the new day.\n3. Read back the new time and call move_appointment only after the caller says yes.",
+        "toolNames": ["lookup_availability", "move_appointment"]
+      }'
+    ```
+
+    The response is the skill, including its `id`. When [versioning](/assistants/versioning) is on for your organization, `latestVersion` is `v1`.
+  </Tab>
+</Tabs>
+
+The `POST /skill` request body accepts these fields:
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `name` | Yes | 1 to 64 lowercase letters, digits, and single hyphens, such as `refund-policy`. Unique within your organization. |
+| `description` | Yes | Up to 1,024 characters. The model reads it to decide when to load the skill. |
+| `content` | Yes | The instructions, in Markdown, up to 20,000 characters. Supports [variables](/assistants/dynamic-variables). |
+| `toolNames` | No | Up to 32 names of tools the skill holds. Use the name the model calls the tool by, such as a function tool's `function.name`. `load_skill` isn't allowed. |
+| `metadata` | No | Any JSON object. Vapi stores it and doesn't read it. |
+
+The Skills API also lists (`GET /skill`), reads (`GET /skill/{id}`), updates (`PATCH /skill/{id}`), and deletes (`DELETE /skill/{id}`) skills, and lists the assistants that use a skill (`GET /skill/{id}/usage`).
+
+### Write the description
+
+Before a skill loads, the model sees only the skill's name, description, and the names of the tools it holds. The description tells the model when to load the skill. Describe the caller's need and the work the skill covers:
+
+| Description | Why it works or doesn't |
+| --- | --- |
+| "Use when the caller wants to move an existing appointment to another day or time." | Names the request in the caller's terms |
+| "Appointments." | Too vague to tell apart from anything else that mentions an appointment |
+| "Calls lookup_availability, then move_appointment." | Describes the mechanics, not when to load the skill |
+
+If two skills could match the same request, make each description say where it ends and the other begins, or merge the skills.
+
+### Write the instructions
+
+Write the procedure as you would in the system prompt: the steps, the rules, and what to say. For example:
+
+```markdown title="reschedule-appointment"
+## Steps
+1. Confirm the caller's name and date of birth before discussing any appointment.
+2. Ask which appointment to move, then call lookup_availability for the new day.
+3. Offer at most two open times. A caller choosing a time is not a confirmation.
+4. Read back the new day and time. Call move_appointment only after the caller says yes.
+5. If move_appointment fails, say that the original appointment is unchanged.
+
+## Rules
+- The phone number on file for this call is {{customer.number}}. Confirm it before sending a reminder text.
+```
+
+Instructions can use the same [variables](/assistants/dynamic-variables) as the system prompt. The variables are filled in when the skill loads.
+
+### Import a SKILL.md
+
+If you already have skills written in the [Agent Skills format](https://agentskills.io/specification), import them in the dashboard. On the Skills page, select **Import SKILL.md**, then drop in or paste the file.
+
+- The `name` and `description` frontmatter fields become the skill's name and description, and the body becomes its instructions.
+- Other frontmatter fields are kept in `metadata`.
+- The `allowed-tools` field, other files in the skill's folder, and any `scripts/` aren't imported. Vapi doesn't run scripts. Choose the tools the skill holds after importing.
+
+## Attach skills to an assistant
+
+You can attach skills only to a saved assistant. Skills set on an assistant inside a squad, a campaign, or a scheduled or batch call are rejected. To use skills in a [squad](/squads), attach them to the member's saved assistant and reference that assistant by `assistantId`.
+
+<Tabs>
+  <Tab title="Dashboard">
+    <Steps>
+      <Step title="Open the assistant's Skills tab">
+        Select **Assistants**, open the assistant, and select **Skills**.
+      </Step>
+      <Step title="Add skills">
+        Select **Add skill** and choose the skills to attach. You can also create or import a skill from this menu.
+      </Step>
+      <Step title="Choose a version for each skill">
+        Under **Assign skill version**, choose the version each skill uses. When versioning is on, the dashboard pins every skill to a version, so later edits to a skill don't reach this assistant until you choose a newer version. When versioning is off, the column shows **Latest** and there's nothing to choose: the assistant follows each skill's latest version.
+      </Step>
+      <Step title="Publish the assistant">
+        Select **Publish** to save the skills. When versioning is on, this creates a new assistant version.
+      </Step>
+    </Steps>
+
+    The tab also estimates how many tokens the catalog adds to each turn, and how many tools are held until their skill loads.
+  </Tab>
+  <Tab title="API">
+    Set `model.skillRefs` to pin skill versions, or `model.skillIds` to follow each skill's latest version. Send them inside the assistant's `model`, with the rest of its model configuration:
+
+    ```bash
+    curl -X PATCH https://api.vapi.ai/assistant/$ASSISTANT_ID \
+      -H "Authorization: Bearer $VAPI_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "model": {
+          "provider": "openai",
+          "model": "gpt-6-luna",
+          "messages": [
+            {
+              "role": "system",
+              "content": "You are the front-desk assistant for Bright Smile Dental. Be warm and brief."
+            }
+          ],
+          "toolIds": ["LOOKUP_AVAILABILITY_TOOL_ID", "MOVE_APPOINTMENT_TOOL_ID"],
+          "skillRefs": [
+            { "skillId": "RESCHEDULE_APPOINTMENT_SKILL_ID", "version": "v1" }
+          ],
+          "skillIds": ["BILLING_QUESTIONS_SKILL_ID"]
+        }
+      }'
+    ```
+  </Tab>
+</Tabs>
+
+These two `model` fields control which version of a skill the assistant uses:
+
+| Field | Behavior |
+| --- | --- |
+| `model.skillRefs` | Pins each skill to a version, as `{ "skillId", "version" }`. The assistant keeps that version until you change it. Requires [versioning](/assistants/versioning). |
+| `model.skillIds` | Follows each skill's latest version. A change to the skill reaches the assistant's next calls. |
+
+If a skill appears in both lists, the pin wins.
+
+## Test a skill
+
+Talk to the assistant or chat with it from the dashboard, and make a request that should load the skill. Then check the call's messages:
+
+- A `load_skill` tool call with the skill's name, followed by its instructions.
+- Calls to held tools after the skill loads. A call made before the skill loads is refused with a result that says the tool needs a skill loaded first.
+
+To check many conversations at once, run [simulations](/observability/simulations-overview) against the assistant.
+
+## Update, version, and roll back
+
+When versioning is on for your organization, each change you save to a skill publishes a new version: `v1`, `v2`, and so on. A save with no changes doesn't publish a version.
+
+- **In the dashboard**, edit the skill and select **Publish**. To drop your edits, open the **Publish** menu and select **Discard changes**. To go back to an earlier version, open the version menu next to the skill's name and select **Restore** on that version. It loads as unpublished edits, and publishing it makes it the newest version.
+- **Through the API**, `PATCH /skill/{id}` with the fields to change publishes the next version. List versions with `GET /skill/{id}/versions`, and label one with `versionName` and `versionDescription` through `PATCH /skill/{id}/versions/{version}`.
+
+### Roll out a change
+
+Assistants that pin a skill keep their version when you publish a new one, so you choose when each assistant picks up the change:
+
+<Steps>
+  <Step title="Publish the new skill version">
+    Edit the skill and publish it. Pinned assistants keep using the earlier version.
+  </Step>
+  <Step title="Try it on one assistant">
+    In that assistant's **Skills** tab, choose the new version, publish the assistant, and test it.
+  </Step>
+  <Step title="Update the other assistants">
+    On the skill's page, the **Used by** section lists each assistant and the version it pins. Next to an assistant on an older version, select **Update to vN in editor**. It opens that assistant's **Skills** tab, where you choose the new version and publish.
+  </Step>
+</Steps>
+
+Through the API, `GET /skill/{id}/usage` lists each assistant that uses the skill and the version it uses, or `latest` for an assistant that follows it through `model.skillIds`.
+
+### Roll back
+
+To undo a skill change on an assistant, do one of these:
+
+- **Pin the previous version** of the skill and publish the assistant.
+- **Remove the skill** from the assistant and publish it.
+- **Restore an earlier assistant version.** The earlier version brings back the skills and skill versions saved with it. See [Versioning assistants](/assistants/versioning/versioning-assistants).
+
+### Delete a skill
+
+You can't delete a skill while it's in use. `DELETE /skill/{id}` returns `409` and lists what uses it:
+
+- `skill_in_use`: an assistant, or a saved assistant version that can still serve calls, uses the skill. Remove the skill from those assistants first.
+- `version_pinned`: a saved assistant version pins one of the skill's versions. Removing the skill from the assistant doesn't clear this. Delete those assistant versions, or the assistants, first.
+
+## Limits
+
+These limits apply to each skill and to each assistant that uses skills:
+
+| Limit | Value |
+| --- | --- |
+| Skills per assistant | 20 |
+| Skill name | 1 to 64 lowercase letters, digits, and single hyphens. Unique within your organization. |
+| Description | Up to 1,024 characters |
+| Instructions | Up to 20,000 characters |
+| Tools a skill holds | 32 |
+
+These rules also apply:
+
+- Skills attached to one assistant must have unique names.
+- An assistant with a tool named `load_skill` can't attach skills, because Vapi adds a tool with that name. Rename the tool.
+- Skills attach only to saved assistants. See [Attach skills to an assistant](#attach-skills-to-an-assistant).
+- GPT-Live assistants don't load these skills. Use [reasoner skills](/gpt-live/skills) instead.
+
+## Billing
+
+Calls are billed as usual, including the model tokens for the skills catalog on each turn and for a skill's instructions after it loads.
+
+## Private beta access
+
+Skills are in private beta, by invitation only.
+
+- **If your organization is in the beta**, **Skills** appears under **Build** in the dashboard, assistants get a **Skills** tab, and the API accepts skill changes.
+- **If it isn't**, [join the waitlist](https://forms.gle/CySb7iQ4Pzi2f9CWA). Until you're invited, you can't create, update, delete, or attach skills. Those requests return `403` with a message that starts with `Skills are not enabled for your organization.`
+
+If skills are turned off for an organization that already uses them, its assistants keep working: every call includes each attached skill's full instructions in the prompt, as described in [When instructions are included in full](#when-instructions-are-included-in-full). You can still read skills and remove them from assistants, but you can't create or edit skills, attach them, or change pinned versions.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="The skill never loads">
+    The description may not match how callers phrase the request. Make it name the request, and confirm the assistant version with the skill is published.
+  </Accordion>
+  <Accordion title="The wrong skill loads">
+    Two descriptions overlap. Make each one say which requests it covers, or merge the skills.
+  </Accordion>
+  <Accordion title="The model says it did something but no tool ran">
+    The skill doesn't hold the tool, or the instructions don't say when to call it. Hold the tool in the skill, and state the step that calls it.
+  </Accordion>
+</AccordionGroup>

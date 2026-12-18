@@ -319,6 +319,49 @@ Configure custom storage for different artifact types:
 ```
 </CodeBlocks>
 
+### Call report storage path
+
+To choose the folder for the end-of-call report JSON, set the assistant's `artifactPlan.callReportPath`. This setting requires storage credentials on the Dashboard's **Provider Credentials** page.
+
+The default folder is `vapi/call`, which produces `<credential-prefix>/vapi/call/<call-id>.json`. The folder is added after the storage credential's prefix. It doesn't change recording or log paths.
+
+To override the folder for one call, set `assistantOverrides.artifactPlan.callReportPath` in the call request:
+
+```json
+{
+  "assistantOverrides": {
+    "artifactPlan": {
+      "callReportPath": "vapi/call/{{customerId}}"
+    },
+    "variableValues": {
+      "customerId": "c-123"
+    }
+  }
+}
+```
+
+This example writes to `<credential-prefix>/vapi/call/c-123/<call-id>.json`.
+
+Liquid templates in the folder path can use:
+
+- Values from `assistantOverrides.variableValues`
+- Available sanitized `customer`, `phoneNumber`, and `transport` fields
+- The time variables `now`, `currentDateTime`, `date`, `time`, `year`, `month`, and `day`
+
+Custom variable values take precedence over the built-in variables.
+
+The report is saved to `vapi/call` instead if:
+
+- Any expression is unresolved or renders empty
+- The rendered folder contains a `.` or `..` path segment
+- The rendered folder contains Liquid syntax from a variable's value
+
+For squads, Vapi uses the first member's `artifactPlan` and the call's overrides.
+
+<Note>
+Time variables resolve at upload time, and a report can be uploaded more than once per call. With zero data retention, a later upload can use the assistant's folder or `vapi/call` after per-call overrides are cleared.
+</Note>
+
 ### Storage Control Options
 
 Control where each artifact type is stored:
@@ -328,6 +371,7 @@ Control where each artifact type is stored:
 - **`pcapUseCustomStorageEnabled`**: Use custom storage for SIP packet capture (default: true)
 - **`recordingPath`**: Custom path for recording storage
 - **`loggingPath`**: Custom path for log storage
+- **`callReportPath`**: Custom folder for the end-of-call report JSON (default: `vapi/call`)
 - **`pcapS3PathPrefix`**: S3 path prefix for PCAP files
 
 ## Squad and Transfer Behavior
@@ -457,7 +501,7 @@ import { VapiClient } from "@vapi-ai/server-sdk";
 const client = new VapiClient({ token: "your-api-key" });
 
 // Get call details including all artifacts
-const call = await client.calls.get("call-id");
+const call = await client.calls.get({ id: "call-id" });
 
 console.log("Recording URL:", call.artifact.recording);
 console.log("Transcript:", call.artifact.transcript);
