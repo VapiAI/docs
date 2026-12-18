@@ -29,7 +29,7 @@ If the draft isn't right, ask again. Each ask adds a **version** to the improvem
 
 - Your organization uses Call Health in the US region and has improvements turned on. For more information, see [Access and errors](#access-and-errors).
 - Use your private API key, or a dashboard user's token. Starting an improvement or asking again needs permission to update issues and to read assistants, calls and tools.
-- You need the assistant's id and the ids of the issues to fix. `GET /call-health/assistant/{id}/issue` lists an assistant's issues.
+- You need the assistant's id and the ids of the issues to fix. See [Find the issues to fix](#find-the-issues-to-fix).
 - The assistant needs a published version. A draft is written against it.
 
 ## Set the rules drafts follow
@@ -122,6 +122,26 @@ POST /call-health/writing-advice
 
 Constraints can't be edited. To change one, create a new one, attach it, and detach the old one. Each version lists the attachments it was drafted under in `constraintAttachmentIds`.
 
+## Find the issues to fix
+
+Issues belong to a goal, so list the assistant's goals first, then the issues of the goal you choose.
+
+1. List the assistant's goals:
+
+   ```http
+   GET /call-health/assistant/goal?assistantIds=00000000-0000-4000-8000-000000000001
+   ```
+
+   Each result holds the assistant's `goals`, and each goal has a `goalId` and its `succeedsWhen` text. Choose the goal whose issues you want to fix.
+
+2. List that goal's issues:
+
+   ```http
+   GET /call-health/assistant/00000000-0000-4000-8000-000000000001/issue?goalId=00000000-0000-4000-8000-000000000007
+   ```
+
+   `goalId` is required. Without it, the request returns `400`, even when the assistant has only one goal. Use the `id` of each issue you want to fix in the next request.
+
 ## Ask for an improvement
 
 Name the assistant, 1 to 20 of its open issues, and optionally what you want in your own words (up to 8,192 characters):
@@ -189,7 +209,15 @@ Every field is always present. A field with no value is `null`, never left out.
 
 ## Apply the steps and report them
 
-Call Health doesn't change your assistant or tools. Make each change with the usual assistant and tool routes, then report what you did, so Call Health knows which calls ran with the fix:
+Call Health doesn't change your assistant or tools. Make each change with the usual assistant and tool routes, then report what you did, so Call Health knows which calls ran with the fix.
+
+A report names the version your save created by that version's `id`, a UUID. The save response gives only the version's label, in `latestVersion` (such as `v3`), and its `id` is the assistant's or tool's own. Look up the version by its label to get the version `id`:
+
+```http
+GET /assistant/00000000-0000-4000-8000-000000000001/versions/v3
+```
+
+For a tool, use `GET /tool/{id}/versions/{latestVersion}`. Pass the returned version's `id` in the applied or reverted field of the step:
 
 ```http
 PATCH /call-health/improvement/{id}/versions/v1
