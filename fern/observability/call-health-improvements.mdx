@@ -1,0 +1,295 @@
+---
+title: Call Health improvements
+subtitle: Turn a Call Health issue into a drafted fix, apply it, and see whether it worked
+description: Ask Call Health to draft a fix for one or more of an assistant's issues. Read the steps, apply them, report them done, and compare calls before and after.
+slug: observability/call-health-improvements
+---
+
+<Note>
+**Private beta.** Improvements need approval: Vapi turns them on for your organization. There's no dashboard for improvements yet. You use them through the API, and soon through the [Vapi MCP server](#mcp).
+</Note>
+
+## Request access
+
+[**Join the improvements beta**](https://forms.gle/zbVnh1jrdkL1NnoC8). Tell us your org ID and what you want to fix, and we'll turn improvements on for your organization. Joining means you're open to giving us feedback as you use it.
+
+If a request just answered `403` and sent you here, see [I got a 403](#i-got-a-403).
+
+{/* verify: the routes below are served from `/api-extended`, not the public `/api` the API reference is built from, so this page does not link to the reference. VapiAI/vapi#31673 moved them there from `/api-alpha`; it merged 2026-12-17 and reaches production with the next daily release. Until then, production lists them in `/api-alpha`. */}
+
+Call Health finds **issues** in an assistant's calls: something that keeps going wrong, with the calls it went wrong on. An **improvement** is one effort to fix one assistant, about one or more of those issues.
+
+You ask for an improvement, and Call Health drafts a fix in the background: why the issues happen, what to change, and what might get worse. The fix is a list of **steps**, in the order to do them. You apply the steps, tell Call Health which ones you did, and it compares calls from before and after.
+
+If the draft isn't right, ask again. Each ask adds a **version** to the improvement (`v1`, `v2`, ...), so every draft and what you said about it stays on record.
+
+## Before you start
+
+- Your organization uses Call Health and has improvements turned on. See [Access and errors](#access-and-errors).
+- Use your private API key, or a dashboard user's token. Starting an improvement or asking again needs permission to update issues and to read assistants, calls and tools.
+- You need the assistant's id and the ids of the issues to fix. `GET /call-health/assistant/{id}/issue` lists an assistant's issues.
+- The assistant needs a published version. A draft is written against it.
+
+## Set the rules drafts follow
+
+Every organization has things a fix must not touch: a model you've approved, a voice your brand uses, a tool other teams depend on, wording legal signed off on. Tell Call Health once, and every draft for that assistant follows it.
+
+There are two kinds of rule, called **constraints**:
+
+- A **configuration lock** is a hard rule, checked by code. A draft that breaks it is never shown to you.
+- **Writing advice** is guidance in your own words, such as "Keep the greeting under two sentences." It's given to the model that writes the draft.
+
+A constraint does nothing on its own. You **attach** it to an assistant, and drafts asked for after that follow it. One lock or piece of advice can be attached to many assistants.
+
+### Configuration locks
+
+A lock names exactly one of:
+
+- **`lockedLever`**: one setting of the assistant: `system_prompt`, `first_message`, `model_provider`, `model`, `voice_provider`, `voice`, `transcriber_provider`, `transcriber`, `transcriber_language`, `temperature`, `reasoning_effort`, `inline_tools`, `attached_tools` or `pinned_tools`.
+- **`lockedToolId`**: a saved tool. No step may change that tool.
+
+and a `lockOperator`:
+
+| Operator | `lockValue` | A draft may not... |
+| --- | --- | --- |
+| `unchanged` | left out | change the setting at all |
+| `equals` | one text | leave the setting at anything but this value |
+| `one_of` | a list of 1 to 50 texts | leave the setting at a value outside the list |
+| `contains_text` | one text | leave the setting without this text in it |
+
+A lock on a saved tool, or on `inline_tools`, `attached_tools` or `pinned_tools`, can only be `unchanged`. On those three it means no tool is added to or removed from that list.
+
+Some rules follow from how the platform reads settings:
+
+- Changing a provider counts as changing its model, voice or transcriber, even when the name stays the same, because the same name at another provider is a different thing.
+- A lock on `system_prompt` is checked on the prompt as the model actually receives it, so a model change that would read less of your prompt counts too.
+- A lock constrains drafts, not your assistant. If your assistant already breaks a lock, a draft that leaves that setting alone is fine.
+- Work on your own system (an `externalFix` step) is never held back by a lock.
+
+### Example: keep the model before your first improvement
+
+Your team approved one model, and fixes shouldn't change it. Create a lock:
+
+```json
+POST /call-health/configuration-lock
+{
+  "lockedLever": "model",
+  "lockOperator": "unchanged"
+}
+```
+
+The answer is `201`, with the lock's `id` and an empty `attachedToAssistantIds`. Attach it to the assistant:
+
+```json
+POST /call-health/constraint-attachment
+{
+  "assistantId": "9d5f9d3a-...",
+  "configurationLockId": "c41d..."
+}
+```
+
+Now ask for an improvement as usual. If the drafting model proposes a step that changes the model, code refuses that draft and sends it back with the reason, and the model drafts again without that step. You only ever see drafts that keep the lock.
+
+If the lock holds back every fix the draft can find, you get a version with the diagnosis (`rootCause`, `proposedFix`), no steps, and one question in `questionsForAuthor` asking whether the lock can be lifted or loosened. Its state is `waiting_on_answers`. That's a question for you, not a failure. To act on it, detach or delete the lock, or keep it and ask again with a different `changeRequestReason`, such as `different_lever`.
+
+### Writing advice
+
+```json
+POST /call-health/writing-advice
+{
+  "adviceText": "Our callers are older. Prefer slower, shorter sentences over new tools."
+}
+```
+
+`adviceText` is 1 to 4,096 characters. Attach it the same way, with `writingAdviceId` instead of `configurationLockId`.
+
+### Managing constraints
+
+| Route | What it does |
+| --- | --- |
+| `POST /call-health/configuration-lock` | Create a lock. |
+| `GET /call-health/configuration-lock`, `GET .../{id}` | List locks, or read one, each with the assistants it's attached to. |
+| `DELETE /call-health/configuration-lock/{id}` | Delete a lock. A lock that's still attached isn't deleted (`409`): detach it everywhere first. |
+| `POST /call-health/writing-advice` | Create advice. |
+| `GET /call-health/writing-advice`, `GET .../{id}` | List advice, or read one piece. |
+| `DELETE /call-health/writing-advice/{id}` | Delete advice. Same `409` rule as locks. |
+| `POST /call-health/constraint-attachment` | Attach one lock or one piece of advice to one assistant. Give exactly one of `configurationLockId` and `writingAdviceId`. |
+| `GET /call-health/constraint-attachment` | List attachments in force. Filter with `assistantId`, `configurationLockId` or `writingAdviceId`. With `assistantId`, this is everything in force for that assistant. |
+| `GET /call-health/constraint-attachment/{id}` | Read one attachment, in force or not. `detachedAt` is null while it's in force. |
+| `DELETE /call-health/constraint-attachment/{id}` | Detach. Drafts asked for after this no longer follow it. |
+
+Constraints can't be edited. To change one, create a new one, attach it, and detach the old one. Each version lists the attachments it was drafted under in `constraintAttachmentIds`.
+
+## Ask for an improvement
+
+Name the assistant, 1 to 20 of its open issues, and optionally what you want in your own words (up to 8,192 characters):
+
+```json
+POST /call-health/improvement
+{
+  "assistantId": "9d5f9d3a-...",
+  "issueIds": ["4b1e7c20-..."],
+  "requestText": "Callers who ask to reschedule get transferred instead of rescheduled."
+}
+```
+
+The answer is `201`: the improvement, with its first version, `v1`, in state `drafting`.
+
+A `404` means an issue isn't one of this assistant's. A `422` means an issue isn't open, Call Health doesn't show it, or the assistant has no published version.
+
+## Wait for the draft
+
+Drafting runs in the background. Poll the version until its `state` changes:
+
+```
+GET /call-health/improvement/{id}/versions/v1
+```
+
+While the state is `drafting`, `draftingStage` says how far it got: `starting`, `gathering_evidence`, `finding_moments`, `drafting`, `checking_draft`, `scanning_other_issues`, then `saving`.
+
+When drafting ends, the version is in one of these states:
+
+| State | What it means |
+| --- | --- |
+| `to_do` | Drafted, and no step is reported done yet. |
+| `partly_done` | Some steps are reported done. |
+| `done` | Every step is reported done. |
+| `reverted` | The steps were reported done, then undone. |
+| `waiting_on_answers` | The draft needs answers from you before it can name a fix. Read `questionsForAuthor`. |
+| `no_confident_fix` | The draft found no fix it is confident in. |
+| `drafting_failed` | Drafting failed. `draftingFailureReason` says why. Ask again. |
+| `draft_erased` | The draft's text was erased, for example after a call it cited was deleted. |
+
+## Read a version
+
+A drafted version explains the fix in four fields: `title`, `rootCause`, `proposedFix` and `possibleRisk`. `evidence` cites the calls the draft read, by call and turn.
+
+`steps` is what to do, in order. Each step is exactly one of four kinds. It holds that kind's field, and the other three are null:
+
+- **`assistantChange`**: one save of the assistant. `leverChanges` lists each setting the save changes, with its value before and after. There's usually one; there are several when the settings can only change together, such as a provider and its model.
+- **`toolChange`**: one save of a saved tool. `fieldsAfter` is what to send. `fieldsBefore` is what the tool held, and null there means the tool didn't hold that field.
+- **`newTool`**: a tool to create. `tool` is what to send.
+- **`externalFix`**: work on your own system, such as your server or your data.
+
+A draft can't know some values, such as your own URLs. It writes them as plain words in angle brackets and lists them in the step's `placeholders`. Replace each one with the real value before you save. A placeholder's `fromStepNumber` names the step whose result fills it, and is null when only you know the value.
+
+Also on a version:
+
+- `questionsForAuthor`: questions whose answers would change the fix, each with why it matters.
+- `mayAlsoFixIssueIds`: other open issues the fix might also help. You can add them when you ask again.
+- `issues`: each issue the version is about, with its state worked out from the steps that name it.
+
+Every field is always present. A field with no value is `null`, never left out.
+
+<Tip>
+`GET /call-health/improvement/{id}` and `GET /call-health/assistant/{id}/improvement` return versions in brief. Only the version route fills `draftingStage`, `issues`, `candidateAssistantConfiguration` and `result`.
+</Tip>
+
+## Apply the steps and report them
+
+Call Health doesn't change your assistant or tools. Make each change with the usual assistant and tool routes, then report what you did, so Call Health knows which calls ran with the fix:
+
+```json
+PATCH /call-health/improvement/{id}/versions/v1
+{
+  "steps": [
+    { "id": "e2a1...", "appliedAssistantVersionId": "7c0f..." },
+    { "id": "f913...", "appliedExternallyAt": "2026-12-18T17:00:00Z" }
+  ]
+}
+```
+
+Each entry names a step and gives one field, depending on the kind of step:
+
+| Step | Report done | Report undone |
+| --- | --- | --- |
+| Changes the assistant | `appliedAssistantVersionId`: the assistant version your save returned | `revertedAssistantVersionId` |
+| Changes or creates a tool | `appliedToolVersionId`: the tool version your save returned | `revertedToolVersionId` |
+| Work on your own system | `appliedExternallyAt`: when the work was done | `revertedExternallyAt` |
+
+One request takes 1 to 50 steps, each at most once, and records all of them or none. The answer is the version in full. Sending what's already recorded changes nothing, so retrying is safe.
+
+The report is refused with a `422` when a saved version still holds one of the step's placeholders, or when the version isn't newer than the one the draft was written against. The message says what was expected.
+
+## See whether it worked
+
+Once a step is reported done, the version's `result` compares scored calls:
+
+- **`before`**: calls from before any step of this improvement was applied.
+- **`after`**: calls where every counted step was in effect, and no step of a later version.
+- **`mixed`**, **`leftOut`** and **`notScored`**: calls with only some steps in effect, the rest, and calls that couldn't be scored.
+
+Each side counts `affected` calls (calls with one of the issues) and `goalMet` and `goalNotMet` calls. The verdict in `result.result` is `better`, `no_clear_change`, `worse` or `cannot_tell_yet`. It's decided from `affected` alone. A fix can lower the issue and still miss the goal, or the reverse, so read both.
+
+Each issue and each step also has its own `result`. `byAssistantVersion` splits the same counts by the assistant version the calls ran on.
+
+## Ask again
+
+When a draft isn't right, ask for another version:
+
+```json
+POST /call-health/improvement/{id}/versions
+{
+  "changeRequestReason": "smaller_change",
+  "requestText": "Keep the transfer tool. Only change how the prompt handles rescheduling."
+}
+```
+
+- **`changeRequestReason`**: why. One of `wrong_cause`, `different_lever`, `smaller_change`, `different_wording`, `keep_part`, `too_risky`, `not_allowed` or `preference`.
+- **`requestText`**: what should be different, in your own words.
+- **`parentVersion`**: the version to start from, such as `"v1"`. By default it's the newest drafted version.
+- **`issueIds`**: the full set of issues for this version. Add issues, such as ones from `mayAlsoFixIssueIds`, drop some, or both. Leave it out to keep the parent's issues.
+
+The answer is `201`, with the new version in state `drafting`. Poll it the same way. A `409` means the `parentVersion` you named is still drafting or failed.
+
+<Tip>
+If your feedback is a standing rule, such as "never change the model", don't repeat it in every `requestText`. Save it as a [lock or writing advice](#set-the-rules-drafts-follow) and attach it, so every later draft follows it.
+</Tip>
+
+## If a request times out
+
+Starting an improvement and asking again take no idempotency key. If a request times out or you lose the answer, don't send it again right away. List the assistant's improvements with `GET /call-health/assistant/{id}/improvement`, newest first, and look for your request by its `issueIds`, `requestText` and `createdAt`. Send it again only if it isn't there.
+
+## Limits
+
+Two limits apply to each organization:
+
+- **2 versions drafting at once.**
+- **60 versions asked for in any 24 hours.** The window rolls. It isn't a calendar day, so a slot frees when the oldest request in it turns 24 hours old.
+
+At either limit, the request is refused with `429` and nothing is written. The body holds `code` (`CALL_HEALTH_IMPROVEMENT_DRAFTING_LIMITED` or `CALL_HEALTH_IMPROVEMENT_DAILY_LIMITED`), `limit`, `message` and `retryAfterSeconds`, and the `Retry-After` header holds the same seconds.
+
+To avoid being refused, read `GET /call-health/improvement/limit` before asking. It returns both limits with how much of each is `used`. `askedInLast24Hours.nextSlotAt` says when the next daily slot frees, and is null while there's room.
+
+## Access and errors
+
+Improvements are behind two switches, and every improvement route answers the same way:
+
+| Status | When |
+| --- | --- |
+| `404` | Your organization doesn't use Call Health. |
+| `403` | Your organization uses Call Health, but improvements aren't turned on. The message starts with "Call Health improvements are not enabled for your organization" and links to [Request access](#request-access). A `403` also means the key or user lacks a permission the route needs. |
+| `503` | Vapi couldn't check whether your organization uses Call Health. Nothing was done. Try again shortly. |
+
+{/* verify: the 403 message links here once VapiAI/vapi OBS-389 ships; until then it ends "This feature is in beta, rolling out to select organizations." */}
+
+{/* verify: ACCESS.md says pods in regions that cannot reach the App DB (EU and AU) answer 404 before the read. Confirm with Steve whether to say "US only" here. */}
+
+## I got a 403
+
+A `403` with the message "Call Health improvements are not enabled for your organization" means your organization already uses Call Health, but isn't in the improvements beta yet. Nothing was written.
+
+To get in, [join the improvements beta](https://forms.gle/zbVnh1jrdkL1NnoC8) with the org ID the request was made from. Once we turn improvements on, the same request works; there's nothing to change on your side.
+
+A `403` with a different message means the API key or user is missing a permission the route needs, such as reading calls or tools. Use your private API key, or ask an admin of your organization.
+
+## MCP
+
+Tools for every route on this page are coming to the [Vapi MCP server](/sdk/mcp-server): asking for an improvement and asking again, reading versions and limits, reporting steps, and managing locks, writing advice and attachments. An AI assistant connected to it can then do all of this for you. This page will list the tools when they ship.
+
+{/* verify: OBS-331 builds these tools; replace this section with the tool names once it merges. Check the MCP page slug with `fern check`. */}
+
+## Next steps
+
+- **[Versioning assistants](/assistants/versioning/versioning-assistants):** How saving and publishing create the assistant versions you report.
+- **[Traffic splitting](/assistants/versioning/traffic-splitting):** Roll a fix out to part of your calls first.
