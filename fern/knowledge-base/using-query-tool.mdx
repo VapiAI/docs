@@ -188,6 +188,34 @@ Add clear instructions to your assistant's system messages, **explicitly naming 
 - **Billing Questions**: "For any questions about pricing, billing, or subscription plans, use the 'billing-query' tool to find the most current information."
 - **Technical Documentation**: "When users need API documentation, code examples, or integration help, use the 'api-docs-search' tool to search the technical knowledge base."
 
+### **Tool messages**
+
+The Query tool uses [tool messages](/tools/tool-messages) differently from Function and API Request tools:
+
+- **`request-start`:** This message can play before or after the lookup, so write it to make sense at either point. If you don't set one, the assistant can say a default filler before the lookup.
+- **`request-response-delayed`:** A configured message does not play for Query tools. If the caller speaks while a lookup is pending, the assistant can say a default delayed message.
+- **`request-complete`:** This message can play after a successful lookup if no `request-start` is set, or if `request-start` played before the lookup. Otherwise, `request-start` plays after the lookup in its place.
+- **`request-failed`:** A configured message can play when the lookup reports an error, but it is not guaranteed for every failure.
+
+This flowchart shows how these rules combine during a single lookup:
+
+```mermaid
+flowchart TD
+    accTitle: Query tool message flow
+    accDescr: During a Query tool lookup, request-start can play before or after the lookup. After a successful lookup, request-start plays in place of request-complete if it hasn't played yet. A configured request-response-delayed message doesn't play, and a configured request-failed message can play when the lookup reports an error.
+    A[The model calls the Query tool] --> B{Does request-start play<br/>before the lookup?}
+    B -- Yes --> C[The assistant says request-start,<br/>or a default filler if none is set]
+    B -- No --> D[Nothing plays yet]
+    C --> E[The lookup runs]
+    D --> E
+    E -. The caller speaks while the lookup is pending .-> F[The assistant can say a default delayed message.<br/>A configured request-response-delayed doesn't play.]
+    E --> G{Did the lookup report an error?}
+    G -- Yes --> H[A configured request-failed can play]
+    G -- No --> I{Is request-start set<br/>and not played yet?}
+    I -- Yes --> J[request-start plays<br/>in place of request-complete]
+    I -- No --> K[request-complete plays, if set]
+```
+
 ## **Best Practices for Query Tool Configuration**
 
 - **Organize by topic**: Create separate knowledge bases for distinct topics to improve retrieval accuracy.

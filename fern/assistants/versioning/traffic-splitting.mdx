@@ -18,15 +18,128 @@ Publishing an assistant changes what every caller hears. A prompt rewrite that r
 ## How routing works
 
 - Percentages apply to **new calls** as they start; calls already in progress never switch versions.
-- Calls choose a version randomly, weighted by your percentages. Repeat callers are routed to the same version when possible; see [sticky routing](#sticky-routing-is-best-effort).
+- Calls choose a version randomly, weighted by your percentages. Repeat callers with a stable identity reach the same version while the split is unchanged; see [how stickiness works](#how-stickiness-works).
 - Shares are precise to **0.001%**, and a split always totals exactly 100%.
 - A split names up to **5 versions**. Below three versions taking traffic, a rollout stays easy to reason about; the dashboard will nudge you before a third version starts taking traffic.
 
-### Sticky routing is best effort
+### How stickiness works
 
-Repeat callers usually reach the same version because routing uses the caller's phone number or, for SIP calls, the SIP username. Calls without either identifier are routed independently each time, so a repeat caller might reach a different version. This includes web calls, calls from people who withhold their number, and calls with caller IDs that are not phone numbers.
+Stickiness keeps a repeat caller with a stable identity on the same version for as long as the split is unchanged. No assignment between a caller and a version is stored. Instead, the version is calculated the same way on every call:
 
-Stickiness also depends on target order. Keep listing versions in the same order across updates, and ramp by growing a later version's share at the expense of an earlier one; reordering targets can move repeat callers to a different version.
+1. The call's **caller identity**, such as a phone number, is hashed together with the assistant's ID into one of 100,000 **buckets**. For the full list, see [What counts as a caller identity](#what-counts-as-a-caller-identity).
+2. Each version in the split owns a contiguous range of buckets, in the order the split lists the versions. In a 90/10 split of `v6` and `v7`, `v6` owns buckets 0 through 89,999 and `v7` owns buckets 90,000 through 99,999.
+3. The call runs the version whose range contains its bucket.
+
+The same identity always hashes to the same bucket, so there is no stored record to expire or reset.
+
+**Changing the split moves only the callers whose buckets change owners.** The following table shows how a rollout from `v6` to `v7` affects one caller:
+
+| Split | `v6` buckets | `v7` buckets | Version for a caller in bucket 72,431 |
+|---|---|---|---|
+| 90/10 | 0–89,999 | 90,000–99,999 | `v6` |
+| 50/50 | 0–49,999 | 50,000–99,999 | `v7` |
+| 100% `v7` | None | 0–99,999 | `v7` |
+
+When you raise a later version's share by lowering an earlier version's share, callers move only to the later version, never back. Reordering the versions reassigns the bucket ranges and moves many callers at once, so keep versions in the same order across updates.
+
+### What counts as a caller identity
+
+The caller identity is the value that determines a call's bucket. The following table lists the default identity for each type of call, and what happens on repeat calls while the split is unchanged:
+
+| How the call arrives | Caller identity | Repeat calls |
+|---|---|---|
+| Phone call with a real caller number | The caller's phone number | Same version every time |
+| SIP call with a username in the From header | The SIP username (the domain is ignored, so the same caller sticks across carriers) | Same version every time |
+| Outbound call | The phone number or SIP address the call dials, whether the request passes it in `customer` or names a saved customer by ID | Same version every time |
+| Web call or WebSocket call | None, unless the split names a [call variable](#choosing-what-identifies-a-caller) | New random version for each call |
+| Caller withheld their number | None | New random version for each call |
+| Caller ID that isn't a phone number in E.164 format, such as a display name, on a call with no SIP username | None | New random version for each call |
+
+For example, Maria calls your support line twice during a 90/10 canary. Both calls hash her phone number to the same bucket, so she hears the same version twice. A web visitor who starts two calls in the same split gets a new random bucket each time and might hear both versions.
+
+A shared phone line counts as one identity. When many people at a front desk call from the same number, they all reach the same version. If your calls arrive that way, [choose a different identity](#choosing-what-identifies-a-caller).
+
+### Choosing what identifies a caller
+
+By default, the caller ID identifies the caller. Choose a different identity in either of these situations:
+
+- **Every call has the same caller ID**, because a contact center or SIP trunk places every call.
+- **The call has no caller ID**, as on a web call.
+
+To choose a different identity, send `identitySource` when you create the split through the API. The following table lists the available sources:
+
+| `identitySource` | Caller identity | Use it when |
+|---|---|---|
+| `{ "type": "caller-id" }` | The caller's phone number, or SIP username. The default. | Callers reach you from their own numbers |
+| `{ "type": "sip-header", "name": "X-Member-Id" }` | The value of that header on the inbound SIP INVITE | Your SIP trunk or contact center bridges every call and sets a header that says who the caller is |
+| `{ "type": "variable", "name": "memberId" }` | The value of that entry in the call's `variableValues` | Your integration knows the caller and passes an ID with each call, including web and WebSocket calls |
+
+Header names match regardless of capitalization. Variable names must match exactly.
+
+#### How identity values are compared
+
+Values are compared without regard to case or whitespace, so `M-42`, `m-42`, and `M 42` identify the same caller. This keeps a caller on one version when two systems write the same ID differently. Two callers whose IDs differ only by case also share a version, which changes nothing they can notice.
+
+Send a long numeric ID as a string, because a JSON number loses digits past 2^53.
+
+#### When a call doesn't include the value
+
+A SIP header source applies only to inbound phone calls. A variable source applies to every call. When a source applies to a call, the call isn't sticky if the header or variable is missing, is empty, or contains a withheld-number value such as `anonymous`.
+
+That call gets a random version, weighted by the split's percentages. The call doesn't fall back to the caller ID. On a line where every call shares one caller ID, a fallback would send all of those calls to a single version.
+
+If most of your calls arrive without the value, calls are still split by percentage, but callers don't stay on one version. To check, compare the **Version** of one caller's calls in [call logs](/observability/logs/call-logs). If the versions differ while the split is unchanged, check the header or variable name first.
+
+#### Where identity values come from
+
+- **SIP header**: Read only on inbound phone calls, and only on numbers whose calls arrive over Vapi SIP.
+- **Variable on a call you start**: Read from `assistantOverrides.variableValues` in the request that starts an outbound, web, or WebSocket call.
+- **Variable on an inbound Vapi SIP call**: Read from the `X-` headers of the INVITE. Each header becomes a variable named in lowercase without the `X-`, so the `X-Member-Id` header becomes the `member-id` variable.
+- **Variable from your server**: Read from your server's response to an inbound call's `assistant-request`. When your server responds, the variables in its response are the ones used.
+
+<Note>
+On a web call, variables come from the browser, so a visitor can edit them to choose which version answers. Split a public assistant only across versions you would serve to any visitor.
+</Note>
+
+#### How a SIP header source affects each type of call
+
+A split applies to every call the assistant takes, not only the calls on your SIP trunk. The following table shows what happens to each type of call when `identitySource` names a SIP header:
+
+| Call | Result |
+|---|---|
+| Inbound to a Vapi SIP number, header present | Sticky on the header's value |
+| Inbound to a Vapi SIP number, header missing or empty | New random version for each call |
+| Inbound to a Twilio, Telnyx, or Vonage number | New random version for each call, because these numbers do not pass SIP headers to Vapi |
+| Outbound call | Not affected: still sticky on the customer the call dials |
+| Web or WebSocket call | Not affected: new random version for each call |
+
+If the assistant also answers people who call from their own numbers, on a number that can't deliver the header, those callers stop staying on one version when you name a header. To keep both groups sticky, use separate assistants for trunked traffic and direct callers.
+
+#### How a variable source affects each type of call
+
+A variable source applies to inbound, outbound, and web calls, because any call can carry variables. A call that carries the variable is sticky on its value. A call without the variable gets a random version.
+
+#### Keep or reset the identity source
+
+The dashboard doesn't show this setting. A request that omits `identitySource` keeps the source from the assistant's most recent split. To return to the default, send `{ "type": "caller-id" }`.
+
+### Turning stickiness off
+
+Turn stickiness off when you want a random version for every call, even for repeat calls from the same number. For example:
+
+- You are testing every version in a split from your own phone.
+- Calls are transferred into the assistant from a system that presents one number for many people.
+- You are running an experiment where each call is its own sample.
+
+To turn stickiness off, create the split through the API with `repeatCallerStickiness: false`. Every call then gets a new random bucket, including phone and SIP calls. The split's percentages still apply. While stickiness is off, `identitySource` has no effect.
+
+The dashboard doesn't show this setting, and the setting carries over unless you change it:
+
+- A split you save or publish from the dashboard keeps the current split's setting.
+- An API request that omits `repeatCallerStickiness` keeps the setting of the assistant's most recent split, even if you stopped splitting in between.
+- An assistant that has never had a split starts at `true`.
+
+To turn stickiness back on, send `repeatCallerStickiness: true`. The parameter applies only to explicit splits. A request that combines it with `allocationIntent: "follow-latest"` is rejected, because follow-latest routes every call to the latest published version.
 
 ### Follow latest, the default
 
@@ -62,7 +175,9 @@ The **Traffic** entry in the assistant header shows whether calls are being spli
 
 **An urgent fix during a rollout.** Remember that an explicit split pins traffic: publishing the fix does not route calls to it until you update the split. Publish at 100% if the fix should take everything, or add the fix's version to the split at the share you want.
 
-**Comparing versions fairly.** Give the candidates equal shares and let repeat-caller affinity keep each customer's experience consistent while the experiment runs. The [Traffic tab](/assistants/versioning/traffic-tab) compares them side by side on duration, cost per minute, latency, and how calls ended. To read individual calls, filter the assistant's **Logs** tab by version; each call also records its version in the `assistantVersion` field, which is a column in call exports.
+**Comparing versions fairly.** Give the candidates equal shares and let stickiness keep each customer's experience consistent while the experiment runs. The [Traffic tab](/assistants/versioning/traffic-tab) compares them side by side on duration, cost per minute, latency, and how calls ended. To read individual calls, filter the assistant's **Logs** tab by version; each call also records its version in the `assistantVersion` field, which is a column in call exports.
+
+**Testing a split from your own phone.** With stickiness on, your phone number always reaches the same version, so you never hear the other one. Create the split with `repeatCallerStickiness: false` while you test. When you finish, create it again with `repeatCallerStickiness: true`. If you omit the parameter, stickiness stays off.
 
 ## Splitting via the API
 
@@ -96,6 +211,71 @@ POST /traffic-allocations
 ```
 
 If concurrent editors are a concern, include `"expectedCurrentAllocationId"` with the allocation id you last read; the write then applies only while that allocation is still in effect, and conflicts return a 409 instead of letting the last write win.
+
+**Randomize every call** by turning stickiness off. Later requests that omit `repeatCallerStickiness` keep it off until you send `true`:
+
+```json
+POST /traffic-allocations
+{
+  "assistantId": "9d5f9d3a-...",
+  "targets": [
+    { "assistantVersion": "v6", "percentage": 50 },
+    { "assistantVersion": "v7", "percentage": 50 }
+  ],
+  "repeatCallerStickiness": false,
+  "description": "experiment: every call is an independent sample"
+}
+```
+
+**Stick on a member ID instead of the caller ID** by naming the SIP header that carries it. This split keeps each member on one version, even though every call arrives from the contact center's one number:
+
+```json
+POST /traffic-allocations
+{
+  "assistantId": "9d5f9d3a-...",
+  "targets": [
+    { "assistantVersion": "v6", "percentage": 90 },
+    { "assistantVersion": "v7", "percentage": 10 }
+  ],
+  "identitySource": { "type": "sip-header", "name": "X-Member-Id" }
+}
+```
+
+For calls your integration starts, name a variable in the split:
+
+```json
+POST /traffic-allocations
+{
+  "assistantId": "9d5f9d3a-...",
+  "targets": [
+    { "assistantVersion": "v6", "percentage": 50 },
+    { "assistantVersion": "v7", "percentage": 50 }
+  ],
+  "identitySource": { "type": "variable", "name": "memberId" }
+}
+```
+
+Then pass the variable in `assistantOverrides.variableValues` on each call. This request starts a web call. It is the request the Vapi Web SDK sends, authenticated with your public API key:
+
+```json
+POST /call/web
+{
+  "assistantId": "9d5f9d3a-...",
+  "assistantOverrides": { "variableValues": { "memberId": "M-42" } }
+}
+```
+
+For an outbound phone call, add the same `assistantOverrides` to the request that places the call:
+
+```json
+POST /call
+{
+  "assistantId": "9d5f9d3a-...",
+  "phoneNumberId": "4c1e6f0b-...",
+  "customer": { "number": "+14155550123" },
+  "assistantOverrides": { "variableValues": { "memberId": "M-42" } }
+}
+```
 
 **Stop splitting** by saying so. Ending a split is the one request that must name its intent, so a dropped `targets` field can never end a rollout by accident:
 
