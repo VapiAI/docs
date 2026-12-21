@@ -20,12 +20,16 @@ version tags, and Packagist reads version tags from the PHP repository.
    available to those repositories. The workflow requests a token limited
    to the SDK that called it. The token can trigger tag-push workflows, which
    the default `GITHUB_TOKEN` suppresses.
-3. Merge each SDK's caller workflow once the secrets are available. Pin the
+3. Enable GitHub Actions where needed. It was disabled on the Go, Ruby, C#,
+   PHP, and Swift repositories when this rollout was prepared. Check each
+   registry integration before the first release, including RubyGems trusted
+   publishing and the C# workflow's `NUGET_API_KEY`.
+4. Merge each SDK's caller workflow once the secrets are available. Pin the
    caller to the reviewed commit of the shared workflow. Keep
    `.github/workflows/publish-reviewed-sdk.yml` in the SDK's `.fernignore`
    so future regeneration preserves the caller. Swift also keeps its
    `ci.yml` in that list.
-4. Review and merge the next version bump as usual. Verify the GitHub Release
+5. Review and merge the next version bump as usual. Verify the GitHub Release
    and the published version in the SDK's registry. For a registry workflow
    failure, retry the failed jobs in the SDK's tag-triggered CI.
 
