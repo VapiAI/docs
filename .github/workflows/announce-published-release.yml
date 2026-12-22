@@ -1,0 +1,170 @@
+name: Announce published release
+
+on:
+  workflow_call:
+    inputs:
+      package-version:
+        description: Published artifact version when the publisher supplies it
+        type: string
+        default: ''
+    secrets:
+      webhook:
+        required: true
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  announce:
+    if: github.ref_type == 'tag' && ((github.event_name == 'push' && !github.event.deleted) || (github.event_name == 'release' && github.event.action == 'published'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 17
+    concurrency:
+      group: release-observability-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Verify publication and announce
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_VERSION: ${{ inputs.package-version }}
+          SLACK_WEBHOOK_URL: ${{ secrets.webhook }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${PACKAGE_VERSION:-${tag#v}}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.-]+)?$ ]] ||
+             [[ ! "${tag#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Expected a version tag and a valid package version."
+            exit 1
+          fi
+
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .sha)
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          notes_url="$repo_url/blob/$sha/changelog.md"
+          run_url="$repo_url/actions/runs/$GITHUB_RUN_ID"
+
+          case "$GITHUB_REPOSITORY" in
+            VapiAI/server-sdk-typescript)
+              product="TypeScript Server SDK"
+              package_url="https://www.npmjs.com/package/@vapi-ai/server-sdk/v/$version"
+              ;;
+            VapiAI/server-sdk-python)
+              product="Python Server SDK"
+              package_url="https://pypi.org/project/vapi-server-sdk/$version/"
+              ;;
+            VapiAI/server-sdk-ruby)
+              product="Ruby Server SDK"
+              package_url="https://rubygems.org/gems/vapi_server_sdk/versions/$version"
+              ;;
+            VapiAI/server-sdk-csharp)
+              product="C# Server SDK"
+              package_url="https://www.nuget.org/packages/Vapi.Net/$version"
+              ;;
+            VapiAI/server-sdk-go)
+              product="Go Server SDK"
+              major="${version%%.*}"
+              module="github.com/VapiAI/server-sdk-go"
+              proxy_module="github.com/!vapi!a!i/server-sdk-go"
+              if (( major >= 2 )); then
+                module="$module/v$major"
+                proxy_module="$proxy_module/v$major"
+              fi
+              package_url="https://pkg.go.dev/$module@v$version"
+              ;;
+            VapiAI/server-sdk-php)
+              product="PHP Server SDK"
+              package_url="https://packagist.org/packages/vapi/vapi#$version"
+              ;;
+            VapiAI/server-sdk-swift)
+              product="Swift Server SDK"
+              package_url="$repo_url/releases/tag/$tag"
+              ;;
+            VapiAI/cli)
+              product="Vapi CLI"
+              package_url="https://www.npmjs.com/package/@vapi-ai/cli/v/$version"
+              notes_url="$repo_url/releases/tag/$tag"
+              ;;
+            *)
+              echo "::error::Unsupported release repository."
+              exit 1
+              ;;
+          esac
+
+          if [[ -z "$SLACK_WEBHOOK_URL" ]]; then
+            echo "::error::Configure the production release observability webhook."
+            exit 1
+          fi
+
+          context="release-observability/$version"
+          state=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$sha/statuses" |
+            jq -r --arg context "$context" '(add // []) | map(select(.context == $context)) | .[0].state // ""')
+          case "$state" in
+            success)
+              echo "This version was already announced."
+              exit 0
+              ;;
+            pending)
+              echo "::error::A prior delivery may have reached Slack. Check the channel before retrying."
+              exit 1
+              ;;
+          esac
+
+          published() {
+            case "$GITHUB_REPOSITORY" in
+              VapiAI/server-sdk-go)
+                curl -fsS --max-time 20 "https://proxy.golang.org/$proxy_module/@v/v$version.info" |
+                  jq -e --arg version "v$version" '.Version == $version' >/dev/null
+                ;;
+              VapiAI/server-sdk-php)
+                curl -fsS --max-time 20 https://repo.packagist.org/p2/vapi/vapi.json |
+                  jq -e --arg version "$version" --arg sha "$sha" \
+                    'any(.packages["vapi/vapi"][]; (.version | ltrimstr("v")) == $version and .source.reference == $sha)' >/dev/null
+                ;;
+              VapiAI/server-sdk-swift)
+                gh api "repos/$GITHUB_REPOSITORY/contents/Package.swift?ref=$sha" --silent
+                ;;
+            esac
+          }
+
+          # Go and Packagist can take time to pick up a new version.
+          deadline=$((SECONDS + 840))
+          until published; do
+            if (( SECONDS >= deadline )); then
+              echo "::error::The published package could not be verified."
+              exit 1
+            fi
+            sleep 20
+          done
+
+          record_status() {
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" --silent \
+              -f state="$1" -f context="$context" -f target_url="$run_url" -f description="$2"
+          }
+
+          payload=$(jq -n --arg product "$product" --arg version "$version" \
+            --arg notes "$notes_url" --arg package "$package_url" --arg run "$run_url" \
+            --arg actor "$GITHUB_ACTOR" '{
+              text: ("*" + $product + " " + $version + " published*\n" +
+                "Initiated by " + $actor + "\n<" + $notes + "|Release notes / changelog> · <" +
+                $package + "|Package / release> · <" + $run + "|Workflow run>"),
+              unfurl_links: false,
+              unfurl_media: false
+            }')
+
+          # Claim before delivery. A timeout or canceled job can leave this
+          # pending, since incoming webhooks have no idempotency key.
+          record_status pending "Slack delivery started"
+          response=$(mktemp)
+          status=$(curl --silent --max-time 20 --output "$response" --write-out '%{http_code}' \
+            --header 'Content-Type: application/json' --data "$payload" "$SLACK_WEBHOOK_URL") || status=unknown
+          if [[ "$status" == 200 && "$(cat "$response")" == ok ]]; then
+            record_status success "Slack accepted the release announcement"
+          elif [[ "$status" =~ ^(400|403|404|410|429)$ ]]; then
+            record_status failure "Slack rejected the release announcement"
+            echo "::error::Slack rejected the release announcement (HTTP $status)."
+            exit 1
+          else
+            echo "::error::Slack delivery is unconfirmed (HTTP $status). Check the channel before retrying."
+            exit 1
+          fi
