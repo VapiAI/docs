@@ -22,7 +22,7 @@ This page lists best practices and common problems with MCP tools. For how MCP t
 Start with the call or chat in the Dashboard, then check your MCP server's logs:
 
 - **Logs tab:** Open the call from [Call logs](/observability/logs/call-logs), or the chat from [Chat logs](/observability/logs/chat-logs). The call's **Logs** tab shows each MCP tool call and any errors when the assistant's **Logging** setting is enabled.
-- **Messages tab:** On the call's page, **Messages** shows each tool call as a `tool_calls` message with the name the model used, such as `example-lookup_order`. The result follows as a `tool_call_result` message with your server's `content` in `result`.
+- **Messages tab:** On the call's page, **Messages** shows each tool call as a `tool_calls` message with the name the model used, such as `example-lookup_order`. The result follows as a `tool_call_result` message, with your server's result in `result`. For the format, see [How results reach the model](/tools/mcp/messages-and-results#how-results-reach-the-model).
 - **Your MCP server's logs:** If the voice agent had no tools, the tool list request failed when the call started. Vapi's logs don't show this failure, so check your server's logs for the tool list request and any auth errors. Each request includes the `X-Call-Id` header, which you can match to the call. See [Headers Vapi sends](/tools/mcp/configure#headers-vapi-sends).
 
 ## Test a tool in the Dashboard
@@ -36,6 +36,7 @@ The Dashboard's Test panel lets you list a server's tools and call one with exac
 The Test panel has these limits:
 
 - **Browser requests.** The Test panel connects to your MCP server from your browser. Your server must allow requests from the Dashboard, and a Streamable HTTP server must also expose the `Mcp-Session-Id` header. If it doesn't, select **Use CORS Proxy** and enter the URL of your own proxy.
+- **First page only.** If the server splits its tool list into pages, **List MCP Tools** shows only the first page.
 - **Headers only.** The Test panel sends the headers set on the tool. It doesn't use a saved credential, and it doesn't fill in variables.
 
 ## Common problems
@@ -47,9 +48,10 @@ The Test panel has these limits:
 | A header arrives as `{{name}}`. | The variable has no value for this call, or the header was on the tool list request. | Set the variable for the call. See [Use variables in headers](/tools/mcp/configure#use-variables-in-headers). |
 | The server never receives a tool call. | The model didn't choose the tool. | Improve the tool's description on the server, and check the system prompt. Confirm the tool appears in **Available Tools**. |
 | A tool call fails with a connection error. | Wrong URL or protocol, or the server took longer than the timeout. | Check the URL and `metadata.protocol`. Raise `server.timeoutSeconds` if the server is slow. |
-| The model ignores data in `structuredContent`. | Only `content` reaches the model. | Put the data in `content`. See [How results reach the model](/tools/mcp/messages-and-results#how-results-reach-the-model). |
+| The voice agent has only some of the server's tools. | The server splits its tool list into pages, and Vapi didn't get every page. | Raise `server.timeoutSeconds`, or list fewer tools on the server. See [Choose which tools the voice agent gets](/tools/mcp/configure#choose-which-tools-the-voice-agent-gets). |
+| The model doesn't use a tool that the system prompt names. | The prompt doesn't use the full name the model sees. | Use the full name, including the prefix and any code. See [Tool names the model sees](/tools/mcp/configure#tool-names-the-model-sees). |
 | The caller hears a default phrase even though `messages` is empty. | Expected. An empty list doesn't turn off the default phrase. | Set a `request-start` message to replace it. |
-| **Available Tools** is empty after you save the tool. | The Dashboard couldn't get the tool list from the server. | Check the URL, `metadata.protocol`, and authentication. |
+| **Available Tools** is empty after you save the tool. | The Dashboard couldn't get the full tool list from the server. | Check the URL, `metadata.protocol`, and authentication. |
 | Changes on the server don't show up. | Vapi requests the tool list only when a call starts. | Start a new call. |
 | Messages set in `toolMessages` don't play. | The `name` uses the prefixed name the model sees, such as `example-lookup_order`. | Use the tool's name on the server, such as `lookup_order`. |
 | The server rejects requests that use a credential. | The credential type doesn't work with MCP tools: HMAC has no effect, and OAuth 2.0 supports the client credentials grant only. | Use a bearer token or OAuth 2.0 client credentials, or add the auth header in `server.headers`. See [Authentication](/tools/mcp/configure#authentication). |

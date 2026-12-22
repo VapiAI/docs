@@ -59,9 +59,9 @@ For more information about message types, see [Dynamic tool messages](/tools/dyn
 
 Your server's result reaches the model as follows:
 
-- **`content`:** the model receives the result's `content` array as JSON text, for example `[{"type":"text","text":"Order 1042 shipped on May 3."}]`.
-- **`structuredContent`:** not passed to the model. Put anything the model needs in `content`.
-- **`isError`:** when the result has `isError: true`, Vapi marks the call as failed and plays your `request-failed` message. The model gets the same `content` text with no error flag, so write the error as a clear sentence the model can explain to the caller.
+- **`content`:** When the result has no `structuredContent`, the model receives the `content` array as JSON text, for example `[{"type":"text","text":"Order 1042 shipped on May 3."}]`.
+- **`structuredContent`:** When the result has `structuredContent`, the model receives a JSON object with both `content` and `structuredContent`. If the text in `content` already carries the same data, the model receives only the `content` array.
+- **`isError`:** When the result has `isError: true`, Vapi marks the call as failed and plays your `request-failed` message. The model gets the result with no error flag, so write the error in `content` as a clear sentence the model can explain to the caller.
 - **Size:** Vapi doesn't shorten results. Large results use model context and can slow or break the conversation, so return only what the model needs.
 
 For example, your server returns this response to a `tools/call` request:
@@ -80,10 +80,21 @@ For example, your server returns this response to a `tools/call` request:
 }
 ```
 
-The model receives only the `content` array as the tool result:
+The text in `content` doesn't carry the order ID and status as data, so the model receives both fields as the tool result:
 
 ```json
-[{ "type": "text", "text": "Order 1042 shipped on May 3." }]
+{
+  "content": [
+    { "type": "text", "text": "Order 1042 shipped on May 3." }
+  ],
+  "structuredContent": { "orderId": "1042", "status": "shipped" }
+}
+```
+
+If the text in `content` is the JSON for `structuredContent`, the model receives the data once, in the `content` array:
+
+```json
+[{ "type": "text", "text": "{\"orderId\":\"1042\",\"status\":\"shipped\"}" }]
 ```
 
 For the full result format, see [Tool result](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#tool-result) in the MCP specification.
