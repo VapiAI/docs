@@ -1,463 +1,157 @@
 ---
 title: Authentication management
-description: Manage multiple Vapi accounts and environments with the CLI
+subtitle: Sign in to the Vapi CLI and switch between accounts
+description: Sign in to Vapi CLI 1.0 with OAuth, use profiles for multiple accounts, sign in over SSH, set VAPI_TOKEN, and find where your credentials are stored.
 slug: cli/auth
 ---
 
-## Overview
+The Vapi CLI signs in with OAuth through your browser and refreshes your access token automatically. Version 1.0 doesn't accept Vapi API keys.
 
-The Vapi CLI supports sophisticated authentication management, allowing you to work with multiple accounts, organizations, and environments seamlessly. This is perfect for developers who work across different teams, manage client accounts, or need to switch between production and staging environments.
-
-**In this guide, you'll learn to:**
-- Authenticate with your Vapi account
-- Manage multiple accounts simultaneously
-- Switch between organizations and environments
-- Configure API keys and tokens
-
-## Quick start
+## Sign in and out
 
 <Steps>
-  <Step title="Initial login">
-    Authenticate with your primary account:
-    ```bash
-    vapi login
-    ```
-    This opens your browser for secure OAuth authentication.
-  </Step>
-  
-  <Step title="Check status">
-    View your authentication status:
-    ```bash
-    vapi auth status
-    ```
-  </Step>
-  
-  <Step title="Add another account">
-    Add additional accounts without logging out:
+  <Step title="Sign in">
     ```bash
     vapi auth login
     ```
+
+    Your browser opens so that you can complete sign-in.
   </Step>
-  
-  <Step title="Switch accounts">
-    Switch between authenticated accounts:
+
+  <Step title="Check your sign-in">
     ```bash
-    vapi auth switch production
+    vapi auth status
     ```
+
+    The output shows whether you're signed in and where the credential is stored. It doesn't show your user or organization.
+  </Step>
+
+  <Step title="Sign out">
+    ```bash
+    vapi auth logout
+    ```
+
+    The saved credential is removed from your machine. The access token isn't revoked.
   </Step>
 </Steps>
 
-## Authentication methods
+## Use multiple accounts
 
-### OAuth login (recommended)
+A profile is a named set of credentials and settings. Create one profile for each account, then select the profile that a command uses.
 
-The default authentication method uses OAuth for maximum security:
-
-```bash
-vapi login
-# Opens browser for authentication
-# Securely stores tokens locally
-```
-
-Benefits:
-- No manual API key handling
-- Automatic token refresh
-- Secure credential storage
-- Organization access management
-
-### API key authentication
-
-For CI/CD or scripting, use API keys:
-
-```bash
-# Via environment variable
-export VAPI_API_KEY=your-api-key
-vapi assistant list
-
-# Via command flag
-vapi assistant list --api-key your-api-key
-```
-
-### Configuration file
-
-Store API keys in configuration:
-
-```yaml
-# ~/.vapi-cli.yaml
-api_key: your-api-key
-base_url: https://api.vapi.ai  # Optional custom endpoint
-```
-
-## Multi-account management
-
-### Understanding accounts
-
-Each authenticated account includes:
-- **User identity** - Your email and user ID
-- **Organization** - The Vapi organization you belong to
-- **API access** - Permissions and API keys
-- **Environment** - Production, staging, or custom
-
-### Viewing accounts
-
-List all authenticated accounts:
-
-```bash
-vapi auth status
-```
-
-Output:
-```text
-🔐 Vapi Authentication Status
-
-Active Account:
-  ✓ Email: john@company.com
-  ✓ Organization: Acme Corp (org_abc123)
-  ✓ Environment: Production
-  ✓ API Key: sk-prod_****efgh
-
-Other Accounts:
-  • jane@agency.com - ClientCo (org_xyz789) [staging]
-  • john@personal.com - Personal (org_def456) [production]
-
-Total accounts: 3
-```
-
-### Adding accounts
-
-Add accounts without affecting existing ones:
-
-```bash
-# Add another account
-vapi auth login
-
-# You'll be prompted to:
-# 1. Open browser for authentication
-# 2. Choose an account alias (e.g., "staging", "client-a")
-# 3. Confirm organization access
-```
-
-### Switching accounts
-
-Switch between accounts instantly:
-
-```bash
-# Switch by alias
-vapi auth switch staging
-
-# Switch by email
-vapi auth switch jane@agency.com
-
-# Interactive selection
-vapi auth switch
-# Shows menu of available accounts
-```
-
-### Account aliases
-
-Assign meaningful aliases to accounts:
-
-```bash
-# During login
-vapi auth login --alias production
-
-# Update existing
-vapi auth alias john@company.com production
-
-# Use aliases
-vapi auth switch production
-```
-
-## Common workflows
-
-### Development vs production
-
-<Tabs>
-  <Tab title="Separate environments">
+<Steps>
+  <Step title="Create a profile">
     ```bash
-    # Development work
-    vapi auth switch dev
-    vapi assistant create --name "Test Assistant"
-    
-    # Production deployment
-    vapi auth switch prod
-    vapi assistant create --name "Customer Support"
+    vapi profiles create staging
     ```
-  </Tab>
-  
-  <Tab title="Agency workflow">
+  </Step>
+
+  <Step title="Sign in to the profile">
     ```bash
-    # Client A work
-    vapi auth switch client-a
-    vapi phone list
-    
-    # Client B work
-    vapi auth switch client-b
-    vapi assistant list
+    vapi auth login --profile staging
     ```
-  </Tab>
-  
-  <Tab title="Team collaboration">
+  </Step>
+
+  <Step title="Make the profile active">
     ```bash
-    # Personal development
-    vapi auth switch personal
-    vapi init
-    
-    # Team project
-    vapi auth switch team
-    vapi assistant list
+    vapi profiles use staging
     ```
-  </Tab>
-</Tabs>
 
-### Account information
+    Later commands use the `staging` profile. To clear the active profile, run `vapi profiles use -`.
+  </Step>
+</Steps>
 
-Get detailed information about current account:
-
-```bash
-vapi auth whoami
-```
-
-Output:
-```json
-{
-  "user": {
-    "id": "user_abc123",
-    "email": "john@company.com",
-    "name": "John Doe"
-  },
-  "organization": {
-    "id": "org_abc123",
-    "name": "Acme Corp",
-    "plan": "enterprise"
-  },
-  "permissions": [
-    "assistants:read",
-    "assistants:write",
-    "calls:create",
-    "billing:view"
-  ]
-}
-```
-
-### Token management
-
-View and manage API tokens:
+To use a profile for one command, pass `--profile`:
 
 ```bash
-# View current token (masked)
-vapi auth token
-
-# Show full token (careful!)
-vapi auth token --show
-
-# Refresh token
-vapi auth refresh
+vapi assistants list --profile staging
 ```
 
-## Security best practices
-
-### Credential storage
-
-The CLI stores credentials securely:
-
-- **macOS**: Keychain
-- **Linux**: Secret Service API / keyring
-- **Windows**: Credential Manager
-
-### Environment isolation
-
-Keep environments separate:
+To use a profile for one shell session, set `VAPI_PROFILE`:
 
 ```bash
-# Never mix environments
-vapi auth switch prod
-vapi assistant list  # Production assistants
-
-vapi auth switch dev
-vapi assistant list  # Development assistants
+export VAPI_PROFILE=staging
 ```
 
-### CI/CD integration
+These commands manage existing profiles:
 
-For automated workflows:
+| Command | Result |
+| --- | --- |
+| `vapi profiles list` | Lists your profiles and marks the active one |
+| `vapi profiles current` | Shows which profile is selected and why |
+| `vapi auth logout --profile staging` | Signs out of one profile |
+| `vapi profiles remove staging` | Deletes the profile and its saved credentials |
 
-```yaml
-# GitHub Actions example
-env:
-  VAPI_API_KEY: ${{ secrets.VAPI_PROD_KEY }}
+## Sign in on a remote machine
 
-steps:
-  - name: Deploy Assistant
-    run: |
-      vapi assistant create --file assistant.json
-```
+After you sign in, the browser sends the result to port 8484, 8485, or 8486 on the machine that runs the CLI. To sign in over SSH, forward those ports from your local machine.
 
-### Revoking access
+<Steps>
+  <Step title="Connect with port forwarding">
+    Replace `user@host` with your remote machine:
 
-Remove accounts when no longer needed:
+    ```bash
+    ssh -L 8484:127.0.0.1:8484 -L 8485:127.0.0.1:8485 -L 8486:127.0.0.1:8486 user@host
+    ```
+  </Step>
 
-```bash
-# Logout from current account
-vapi auth logout
+  <Step title="Start sign-in on the remote machine">
+    ```bash
+    vapi auth login --no-browser
+    ```
+  </Step>
 
-# Logout from specific account
-vapi auth logout jane@agency.com
+  <Step title="Open the sign-in URL">
+    Open the printed URL in the browser on your local machine.
+  </Step>
+</Steps>
 
-# Logout from all accounts
-vapi auth logout --all
-```
+## Use the CLI in automation
 
-## Advanced features
+To use the CLI without a saved sign-in, set `VAPI_TOKEN` to an OAuth access token. The CLI doesn't save or refresh this token, so commands fail after the token expires.
 
-### Custom API endpoints
+The CLI has no command that exports an access token. For CI/CD and other unattended jobs, call the [Vapi API](/api-reference) or a [server SDK](/quickstart/web#server-side-call-management) with a [private API key](/security-and-privacy/api-keys) instead.
 
-For on-premise or custom deployments:
+## Which credential is used
 
-```bash
-# Login to custom endpoint
-vapi login --base-url https://vapi.company.internal
+The credential depends on whether a profile is selected:
 
-# Or configure in file
-echo "base_url: https://vapi.company.internal" >> ~/.vapi-cli.yaml
-```
+| Profile | First choice | Second choice |
+| --- | --- | --- |
+| None selected | `VAPI_TOKEN` | Saved sign-in |
+| Selected | The profile's saved sign-in | `VAPI_TOKEN` |
 
-### Service accounts
+## Where credentials are stored
 
-For server applications:
+| Platform | Location |
+| --- | --- |
+| macOS | Keychain |
+| Windows | Credential Manager |
+| Linux, installed with npm | `~/.config/vapi/auth-keyring.json`, readable only by your user |
 
-```bash
-# Create service account in dashboard
-# Then configure:
-export VAPI_API_KEY=service_account_key
-export VAPI_ORG_ID=org_abc123
-```
-
-### Proxy configuration
-
-For corporate environments:
-
-```bash
-# HTTP proxy
-export HTTP_PROXY=http://proxy.company.com:8080
-export HTTPS_PROXY=http://proxy.company.com:8080
-
-# SOCKS proxy
-export ALL_PROXY=socks5://proxy.company.com:1080
-```
+If the Keychain or Credential Manager isn't available, the credential is saved to a file instead. To see the location in use, run `vapi auth status`.
 
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="Login opens wrong browser">
-    Configure default browser:
-    
-    ```bash
-    # macOS
-    export BROWSER="Google Chrome"
-    
-    # Linux
-    export BROWSER=firefox
-    
-    # Windows
-    set BROWSER=chrome
-    ```
+  <Accordion title="Authentication credentials are missing">
+    Run `vapi profiles current` to see which profile is selected. Then sign in to that profile with `vapi auth login`.
   </Accordion>
-  
-  <Accordion title="Token expired">
-    If you see authentication errors:
-    
-    ```bash
-    # Refresh current token
-    vapi auth refresh
-    
-    # Or re-login
-    vapi login
-    ```
+
+  <Accordion title="Commands use the wrong account">
+    Check whether `VAPI_TOKEN` or `VAPI_PROFILE` is set in your shell. Either variable can override the account that you expect.
   </Accordion>
-  
-  <Accordion title="Keychain access issues">
-    For credential storage problems:
-    
-    ```bash
-    # macOS: Reset keychain access
-    security unlock-keychain
-    
-    # Linux: Install keyring
-    sudo apt-get install gnome-keyring
-    
-    # Use file storage instead
-    vapi config set storage file
-    ```
+
+  <Accordion title="Sign-in times out">
+    The browser must reach the machine that runs the CLI. If the CLI runs on another machine, see [Sign in on a remote machine](#sign-in-on-a-remote-machine).
   </Accordion>
-  
-  <Accordion title="Organization access">
-    If you can't access organization resources:
-    
-    1. Verify organization membership in dashboard
-    2. Check account permissions
-    3. Re-authenticate:
-    ```bash
-    vapi auth logout
-    vapi login
-    ```
+
+  <Accordion title="An API key is rejected">
+    Remove `--api-key` from the command, because version 1.0 doesn't recognize that option. The `VAPI_API_KEY` variable and the `~/.vapi-cli.yaml` file are ignored.
   </Accordion>
 </AccordionGroup>
 
-## Best practices
-
-### Account naming
-
-Use clear, consistent aliases:
-
-```bash
-# Good aliases
-vapi auth login --alias prod-acme
-vapi auth login --alias dev-personal
-vapi auth login --alias staging-client
-
-# Avoid unclear aliases
-vapi auth login --alias test1
-vapi auth login --alias new
-```
-
-### Regular maintenance
-
-Keep your authentication clean:
-
-```bash
-# Monthly review
-vapi auth status
-
-# Remove unused accounts
-vapi auth logout old-client@example.com
-
-# Update tokens
-vapi auth refresh --all
-```
-
-### Team documentation
-
-Document account structure for your team:
-
-```markdown
-## Vapi Accounts
-
-- `prod`: Production (org_abc123)
-- `staging`: Staging environment (org_abc124)
-- `dev`: Shared development (org_abc125)
-
-To switch: `vapi auth switch <alias>`
-```
-
 ## Next steps
 
-With authentication configured:
-
-- **[Create assistants](/quickstart/phone):** Build voice assistants
-- **[Initialize projects](/cli/init):** Add Vapi to your codebase
-- **[Test webhooks](/cli/webhook):** Debug locally with any account
-
----
-
-**Security tip:** Always use OAuth login for interactive use and API keys only for automation. Never commit API keys to version control! 
+- **[Vapi CLI](/cli):** Create an assistant and see common commands
+- **[Vapi API keys](/security-and-privacy/api-keys):** Create a private API key for automation

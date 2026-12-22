@@ -1,243 +1,221 @@
 ---
 title: Vapi CLI
-description: Install the Vapi CLI to manage assistants, phone numbers, and calls from the terminal, add Vapi to a project, test webhooks locally, and connect coding agents through the Vapi MCP server.
+subtitle: Manage assistants, phone numbers, and calls from your terminal
+description: Install Vapi CLI 1.0, sign in with OAuth, and manage assistants, phone numbers, calls, and tools from the terminal. Lists the commands that changed since 0.2.
 slug: cli
 ---
 
-## Overview
+The Vapi CLI is a command-line tool that manages Vapi resources from your terminal. Commands are grouped by resource, such as `assistants`, `phone-numbers`, `calls`, and `tools`.
 
-The Vapi CLI is the official command-line interface that brings world-class developer experience to your terminal and IDE. Build, test, and deploy voice AI applications without leaving your development environment.
+<Warning>
+Version 1.0 renames or removes many version 0.2 commands and doesn't accept API keys. Before you upgrade a script, see [Upgrade from version 0.2](#upgrade-from-version-02).
+</Warning>
 
-**In this guide, you'll learn to:**
-- Install and authenticate with the Vapi CLI
-- Initialize Vapi in existing projects
-- Manage assistants, phone numbers, and calls from your terminal
-- Forward webhooks to your local development server
-- Turn your coding agent into a Vapi expert with the [Vapi MCP server](/sdk/mcp-server)
+## Install the CLI
 
-## Installation
+Install the CLI with npm, which requires Node.js:
 
-Install the Vapi CLI in seconds with our automated scripts:
+```bash
+npm install --global @vapi-ai/cli
+```
 
-<Tabs>
-  <Tab title="macOS/Linux">
-    ```bash
-    curl -sSL https://vapi.ai/install.sh | bash
-    ```
-  </Tab>
-  <Tab title="Windows">
-    ```powershell
-    iex ((New-Object System.Net.WebClient).DownloadString('https://vapi.ai/install.ps1'))
-    ```
-  </Tab>
-  <Tab title="Docker">
-    ```bash
-    docker run -it ghcr.io/vapiai/cli:latest --help
-    ```
-  </Tab>
-</Tabs>
+The npm package supports macOS and Linux on x86-64 and ARM64, and Windows on x86-64. To install without Node.js, download the archive for your platform from [GitHub Releases](https://github.com/VapiAI/cli/releases/latest).
 
-## Quick start
+To confirm the installed version, run:
+
+```bash
+vapi --version
+```
+
+## Create your first assistant
 
 <Steps>
-  <Step title="Authenticate">
-    Connect your Vapi account:
+  <Step title="Sign in">
     ```bash
-    vapi login
+    vapi auth login
     ```
-    This opens your browser for secure OAuth authentication.
+
+    Your browser opens so that you can sign in with OAuth. For more information about credentials, see [Authentication management](/cli/auth).
   </Step>
-  
-  <Step title="Initialize your project">
-    Add Vapi to an existing project:
+
+  <Step title="Create an assistant">
     ```bash
-    vapi init
+    vapi assistants create --json '{
+      "name": "Support assistant",
+      "firstMessage": "Hi, how can I help you today?",
+      "model": {
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a friendly support assistant. Keep your answers short."
+          }
+        ]
+      },
+      "voice": { "provider": "11labs", "voiceId": "cgSgspJ2msm6clMCkdW9" }
+    }'
     ```
-    The CLI auto-detects your tech stack and sets up everything you need.
+
+    The response includes the assistant's `id`.
   </Step>
-  
-  <Step title="Create your first assistant">
-    Build a voice assistant:
+
+  <Step title="Check the assistant">
+    Replace `YOUR_ASSISTANT_ID` with the `id` from the previous step:
+
     ```bash
-    vapi assistant create
+    vapi assistants get --id YOUR_ASSISTANT_ID
     ```
-    Follow the interactive prompts to configure your assistant.
   </Step>
 </Steps>
 
-## Key features
-
-### 🚀 Project integration
-
-Drop Vapi into any existing codebase with intelligent auto-detection:
-
-```bash
-vapi init
-# Detected: Next.js application
-# ✓ Installed @vapi-ai/web SDK
-# ✓ Generated components/VapiButton.tsx
-# ✓ Created pages/api/vapi/webhook.ts
-# ✓ Added environment template
-```
-
-Supports React, Vue, Next.js, Python, Go, Flutter, React Native, and dozens more frameworks.
-
-### 🔗 Local webhook testing
-
-Forward webhooks to your local server for debugging:
-
-```bash
-# Terminal 1: Create tunnel (e.g., with ngrok)
-ngrok http 4242
-
-# Terminal 2: Forward webhooks
-vapi listen --forward-to localhost:3000/webhook
-```
-
-<Note>
-**Important:** `vapi listen` is a local forwarder only - it does NOT provide a public URL. You need a separate tunneling service (like ngrok) to expose the CLI's port to the internet. Update your webhook URLs in Vapi to use the tunnel's public URL.
-</Note>
-
-### 🔐 Multi-account management
-
-Switch between organizations and environments seamlessly:
-
-```bash
-# List all authenticated accounts
-vapi auth status
-
-# Switch between accounts
-vapi auth switch production
-
-# Add another account
-vapi auth login
-```
-
-### 📱 Complete feature parity
-
-Everything you can do in the dashboard, now in your terminal:
-
-- **Assistants**: Create, update, list, and delete voice assistants
-- **Phone numbers**: Purchase, configure, and manage phone numbers
-- **Calls**: Make outbound calls and view call history
-- **Campaigns**: Create and manage AI phone campaigns at scale
-- **Tools**: Configure Function tools and integrations
-- **Webhooks**: Set up and test event delivery
-- **Logs**: View system logs, call logs, and debug issues
-
 ## Common commands
 
+Pass a resource ID with `--id`, and pass a request body with `--json`. To read the body from a file, use `--json -` and redirect the file to the command.
+
+<Warning>
+Delete commands run immediately, without asking for confirmation. Add `--dry-run` to preview the request first.
+</Warning>
+
 <AccordionGroup>
-  <Accordion title="Assistant management">
+  <Accordion title="Assistants">
     ```bash
-    # List all assistants
-    vapi assistant list
-    
-    # Create a new assistant
-    vapi assistant create
-    
-    # Get assistant details
-    vapi assistant get <assistant-id>
-    
-    # Update an assistant
-    vapi assistant update <assistant-id>
-    
+    # List assistants
+    vapi assistants list
+
+    # Create an assistant from a JSON file
+    vapi assistants create --json - < assistant.json
+
+    # Get an assistant
+    vapi assistants get --id YOUR_ASSISTANT_ID
+
+    # Rename an assistant
+    vapi assistants update --id YOUR_ASSISTANT_ID --name "New name"
+
     # Delete an assistant
-    vapi assistant delete <assistant-id>
+    vapi assistants delete --id YOUR_ASSISTANT_ID
     ```
   </Accordion>
-  
-  <Accordion title="Phone number management">
+
+  <Accordion title="Phone numbers">
     ```bash
-    # List your phone numbers
-    vapi phone list
-    
-    # Purchase a new number
-    vapi phone create
-    
-    # Update number configuration
-    vapi phone update <phone-number-id>
-    
-    # Release a number
-    vapi phone delete <phone-number-id>
+    # List phone numbers
+    vapi phone-numbers list
+
+    # Create a Vapi number
+    vapi phone-numbers create --json '{"provider": "vapi", "numberDesiredAreaCode": "415"}'
+
+    # Rename a phone number
+    vapi phone-numbers update --id YOUR_PHONE_NUMBER_ID --json '{"name": "Support line"}'
+
+    # Delete a phone number
+    vapi phone-numbers delete --id YOUR_PHONE_NUMBER_ID
     ```
   </Accordion>
-  
-  <Accordion title="Call operations">
+
+  <Accordion title="Calls">
     ```bash
-    # List recent calls
-    vapi call list
-    
-    # Make an outbound call
-    vapi call create
-    
-    # Get call details
-    vapi call get <call-id>
-    
-    # End an active call
-    vapi call end <call-id>
+    # List up to 10 calls
+    vapi calls list --limit 10
+
+    # Start an outbound call
+    vapi calls create --json '{
+      "assistantId": "YOUR_ASSISTANT_ID",
+      "phoneNumberId": "YOUR_PHONE_NUMBER_ID",
+      "customer": { "number": "+14155550100" }
+    }'
+
+    # Get a call
+    vapi calls get --id YOUR_CALL_ID
+
+    # Download the logs for a call
+    vapi calls download-logs --id YOUR_CALL_ID
     ```
   </Accordion>
-  
-  <Accordion title="Debugging and logs">
+
+  <Accordion title="Tools">
     ```bash
-    # View system logs
-    vapi logs list
-    
-    # View call-specific logs
-    vapi logs calls <call-id>
-    
-    # View error logs
-    vapi logs errors
-    
-    # View webhook logs
-    vapi logs webhooks
+    # List tools
+    vapi tools list
+
+    # Create a tool from a JSON file
+    vapi tools create --json - < tool.json
+
+    # Get a tool
+    vapi tools get --id YOUR_TOOL_ID
+
+    # Delete a tool
+    vapi tools delete --id YOUR_TOOL_ID
     ```
   </Accordion>
 </AccordionGroup>
 
-## Configuration
+To see every command group, run `vapi --help`. To see the options for one command, add `--help` to that command, such as `vapi calls create --help`.
 
-The CLI stores configuration in `~/.vapi-cli.yaml`. You can also use environment variables:
+## Control the output
 
-```bash
-# Set API key via environment
-export VAPI_API_KEY=your-api-key
+Output is a table in a terminal and JSON when you pipe it to another command. These options work with resource commands:
 
-# View current configuration
-vapi config get
+| Option | Result |
+| --- | --- |
+| `--format` | Sets the output format: `json`, `table`, `yaml`, `csv`, `raw`, `jsonl`, or `http` |
+| `--query` | Filters the response with a JMESPath expression |
+| `--dry-run` | Prints the request without sending it |
 
-# Update configuration
-vapi config set <key> <value>
-
-# Manage analytics preferences
-vapi config analytics disable
-```
-
-## Auto-updates
-
-The CLI automatically checks for updates and notifies you when new versions are available:
+For example, this command prints only the call IDs:
 
 ```bash
-# Check for updates manually
-vapi update check
-
-# Update to latest version
-vapi update
+vapi calls list --limit 10 --query '[].id' --format json
 ```
+
+## Set environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `VAPI_TOKEN` | OAuth access token to use instead of a saved sign-in |
+| `VAPI_PROFILE` | Named profile to use |
+| `VAPI_OUTPUT` | Default output format |
+| `VAPI_BASE_URL` | API base URL |
+
+For the remaining variables, run `vapi --help`. For more information about profiles, see [Use multiple accounts](/cli/auth#use-multiple-accounts).
+
+## Update the CLI
+
+The CLI doesn't update itself. To update an npm installation, run:
+
+```bash
+npm install --global @vapi-ai/cli@latest
+```
+
+If you installed an archive, download the new version from [GitHub Releases](https://github.com/VapiAI/cli/releases/latest).
+
+## Upgrade from version 0.2
+
+Version 1.0 doesn't import your version 0.2 sign-in, API key, or `~/.vapi-cli.yaml` file. After you upgrade, sign in again with `vapi auth login`.
+
+An older installation in `~/.vapi/bin` can run instead of version 1.0. To list the installations that your shell finds, run `type -a vapi` on macOS or Linux, or `Get-Command vapi -All` in PowerShell. Remove the old installation if it appears.
+
+Update your scripts with the replacements in this table:
+
+| Version 0.2 | Version 1.0 |
+| --- | --- |
+| `install.sh`, `install.ps1`, or the Docker image | Install with npm or download an archive |
+| `vapi login` | `vapi auth login` |
+| `vapi assistant`, `vapi phone`, `vapi call`, `vapi tool` | `vapi assistants`, `vapi phone-numbers`, `vapi calls`, `vapi tools`, with IDs passed as `--id` |
+| `--api-key`, `VAPI_API_KEY`, or `~/.vapi-cli.yaml` | `vapi auth login`, or an OAuth access token in `VAPI_TOKEN` |
+| `vapi auth switch` | `vapi profiles use` |
+| `vapi auth whoami` and `vapi auth token` | No replacement; `vapi auth status` shows only whether you're signed in |
+| `vapi config` | [Profiles](/cli/auth#use-multiple-accounts) and [environment variables](#set-environment-variables) |
+| `vapi init` | No replacement; see [Project integration](/cli/init) |
+| `vapi listen` | No replacement; see [Local webhook testing](/cli/webhook) |
+| `vapi call end` | No replacement |
+| `vapi tool test` | No replacement; [test the tool in the Dashboard](/debugging#tool-testing) |
+| `vapi logs calls` | `vapi calls download-logs` |
+| `vapi logs list`, `vapi logs errors`, and `vapi logs webhooks` | No replacement; open [**Logs** in the Dashboard](/debugging) |
+| `vapi update` | `npm install --global @vapi-ai/cli@latest` |
 
 ## Next steps
 
-Now that you have the Vapi CLI installed:
-
-- **[Initialize a project](/cli/init):** Add Vapi to your existing codebase
-- **[Connect your coding agent](/sdk/mcp-server):** Use the hosted Vapi MCP server
-- **[Test webhooks locally](/cli/webhook):** Debug webhooks with tunneling services
-- **[Manage authentication](/cli/auth):** Work with multiple accounts
-
----
-
-**Resources:**
-- [GitHub Repository](https://github.com/VapiAI/cli)
-- [Report Issues](https://github.com/VapiAI/cli/issues)
-- [Discord Community](https://discord.gg/v5Ee6FhAZt)
+- **[Authentication management](/cli/auth):** Use multiple accounts and sign in on a remote machine
+- **[Vapi MCP server](/sdk/mcp-server):** Connect your coding agent to Vapi
+- **[CLI issues on GitHub](https://github.com/VapiAI/cli/issues):** Report a problem with the CLI
