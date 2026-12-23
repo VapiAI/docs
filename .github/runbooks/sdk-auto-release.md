@@ -15,10 +15,10 @@ version tags, and Packagist reads version tags from the PHP repository.
 
 1. Merge the shared `publish-reviewed-sdk.yml` workflow into this repository.
 2. Use a private VapiAI GitHub App with **Contents: Read and write**. Install
-   it only on the active public SDK repositories. Set
+   it only on the active public SDK repositories and `VapiAI/cli`. Set
    `SDK_RELEASE_APP_ID` and `SDK_RELEASE_APP_PRIVATE_KEY` as Actions secrets
-   available to those repositories. The workflow requests a token limited
-   to the SDK that called it. The token can trigger tag-push workflows, which
+   available to those repositories. Each tagger requests a token limited
+   to its own repository. The token can trigger tag-push workflows, which
    the default `GITHUB_TOKEN` suppresses.
 3. Enable GitHub Actions where needed. It was disabled on the Go, Ruby, C#,
    PHP, and Swift repositories when this rollout was prepared. Check each
@@ -34,4 +34,5 @@ version tags, and Packagist reads version tags from the PHP repository.
    failure, retry the failed jobs in the SDK's tag-triggered CI.
 
 The rollout covers TypeScript, Python, Go, Ruby, C#, PHP, and Swift. Java is
-archived. The CLI has its own release workflow.
+archived. The CLI uses the same release app with its Cargo version check and
+its own release workflows.
