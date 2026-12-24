@@ -45,6 +45,34 @@ This will generate the SDK and download it to a local folder that can be pip ins
 pip install -e /fern/.preview/fern-python-sdk
 ```
 
+## Managing the CLI
+
+The `cli-sdk` group in `fern/apis/cli/generators.yml` generates `VapiAI/cli`
+from the same OpenAPI definition, naming overrides, and parameter-description
+overlay as the server SDKs. Its separate API workspace adds public-client
+OAuth with PKCE and the production API; the other SDK groups retain their
+existing authentication. Keep the CLI issuer, public client, resource and
+server aligned when changing environments.
+
+Run **Release CLI** with an explicit version to open a generated CLI pull
+request, just like the SDK release workflows. Generation does not publish a
+package. Merge the CLI repository's Fern migration before the first run;
+review and merge generated updates there, then use its version-tag publishing
+workflow when the release gates are satisfied.
+
+For a local preview:
+
+```sh
+fern generate --api cli --group cli-sdk --version 1.0.0 --preview
+```
+
+See the [CLI customization guide](https://github.com/VapiAI/cli/blob/main/patches/README.md)
+for the runtime and publishing changes preserved by Fern Replay and
+`.fernignore`. Keep command names in shared overrides and remove their
+entries when the corresponding operations leave the public spec. Fern
+can otherwise generate commands with no request or response definitions.
+Keep CLI-specific example fixes in `fern/apis/cli/openapi-overrides.yml`.
+
 ## How to update documentation?
 
 ### Local Development server
