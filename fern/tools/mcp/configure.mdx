@@ -17,7 +17,7 @@ The following fields configure an MCP tool through the API. Only `type` and `ser
 | `server.url` | The MCP server URL. Required. |
 | `server.headers` | Headers sent with every request to the server. Values can be static or use variables. See [Use variables in headers](#use-variables-in-headers). |
 | `server.credentialId` | The ID of a saved credential used to authenticate. See [Authentication](#authentication). |
-| `server.timeoutSeconds` | How long Vapi waits for each request to the server. Default 20 seconds. |
+| `server.timeoutSeconds` | How long Vapi waits for each request to the server. Default 20 seconds. If the server splits its tool list into pages, this limit covers the whole list. |
 | `server.encryptedPaths` | Argument paths to encrypt before Vapi sends a tool call. See [Encrypt sensitive arguments](#encrypt-sensitive-arguments). |
 | `metadata.protocol` | Use `"shttp"` (Streamable HTTP, the default), or omit this field. See [Transport](#transport). |
 | `messages` | Spoken messages for every tool from this server. See [Spoken messages during tool calls](/tools/mcp/messages-and-results#spoken-messages-during-tool-calls). |
@@ -97,6 +97,8 @@ The paths apply to every tool from the server. Only servers that decrypt the val
 
 Vapi adds every tool the server lists. It has no setting to include or exclude individual tools. To limit what the voice agent can use, limit the tools on the server or at the provider. For example, choose which actions a Zapier server exposes, or which scenarios a Make API key can access. For more information, see [MCP providers](/tools/mcp/providers).
 
+If the server splits its tool list into pages, Vapi requests every page, up to 100. All pages must arrive within `server.timeoutSeconds`. If Vapi can't get every page, the voice agent gets only the tools from the pages that arrived.
+
 Keep the list short. Every tool adds to the model's context, which can slow responses and make the model choose the wrong tool.
 
 ## Tool names the model sees
@@ -108,7 +110,13 @@ Vapi adds a prefix to each tool name so tools from different servers don't clash
 | `https://mcp.zapier.com/api/v1/connect` | `send_email` | `zapier-send_email` |
 | `https://mcp.example.com/mcp` | `lookup_order` | `example-lookup_order` |
 
-Vapi removes the prefix before sending the tool call, so your server receives its own tool name. Use the prefixed name if you refer to a tool by name in the system prompt.
+Two MCP tools can have the same prefix. For example, this happens when their servers share a domain, or when they use the same URL with different credentials or headers. To keep the names unique, Vapi adds an underscore and a short code to each prefix, such as `example_a1b2c3-lookup_order`. Vapi also adds a code when an MCP tool would have the same name as another tool on the assistant.
+
+A tool's code can change when you change its MCP tool's URL, headers, or credential. The Dashboard's **Available Tools** list shows names without the code.
+
+Vapi removes the prefix and any code before sending the tool call, so your server receives its own tool name. If you refer to a tool by name in the system prompt, use the full name the model sees. To find that name, open a call that used the tool and check the **Messages** tab.
+
+The full name can have up to 64 characters. Vapi shortens a prefix that doesn't fit. If a tool's own name leaves no room for a prefix, Vapi leaves the tool out. To leave room for the prefix and code, keep tool names on your server to 57 characters or fewer.
 
 ## Transport
 
