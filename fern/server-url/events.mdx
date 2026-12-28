@@ -26,6 +26,7 @@ Most events are informational and do not require a response. Responses are only 
 - "assistant-request"
 - "tool-calls"
 - "transfer-destination-request"
+- "handoff-destination-request"
 - "knowledge-base-request"
 
 Note: Some specialized messages like "voice-request" and "call.endpointing.request" are sent to their dedicated servers if configured (e.g. `assistant.voice.server.url`, `assistant.startSpeakingPlan.smartEndpointingPlan.server.url`).
@@ -507,6 +508,45 @@ If your server can refuse transfers, set the transfer tool's `messages`:
 
 - A `request-start` message that fits both outcomes, for example "One moment while I check." Without one, the assistant says "Transferring the call now" before your server responds.
 - A `request-failed` message, for example "Sorry, I can't transfer you right now." The assistant says it as soon as your server refuses.
+
+### Handoff Destination Request
+
+Requested when the model calls a [handoff tool](/squads/handoff) whose destination has `type` set to `dynamic`, so your server chooses where the call goes. Vapi sends the request to the `server` configured on that destination. A handoff with a fixed assistant or squad destination doesn't send this event.
+
+```json
+{
+  "message": {
+    "type": "handoff-destination-request",
+    "call": { /* Call Object */ }
+  }
+}
+```
+
+If the handoff tool defines custom `function.parameters`, the values the model fills in are passed to your webhook, so you can route on them. See [Dynamic handoff with custom parameters](/squads/handoff/destinations#dynamic-handoff-with-custom-parameters).
+
+Respond with a single `destination`. It can name an `assistantId`, an `assistantName` (for squad members), or a transient `assistant`, and it can include a `contextEngineeringPlan` and a `variableExtractionPlan`:
+
+```json
+{
+  "destination": {
+    "type": "assistant",
+    "assistantId": "assistant-id",
+    "contextEngineeringPlan": { "type": "none" }
+  }
+}
+```
+
+To refuse the handoff, respond with an empty destination or with an `error`. The handoff doesn't run, and for voice calls your error is added to the message history:
+
+```json
+{ "error": "No specialist is available. Offer to take a message." }
+```
+
+To have the assistant speak as soon as your server refuses, set a `request-failed` message on the handoff tool. See [Tool messages](/squads/handoff/messages-and-rejection#tool-messages).
+
+Your server has the Server URL's timeout to respond. See [Delivery, timeouts, and retries](#delivery-timeouts-and-retries).
+
+To confirm that a handoff happened, inspect the call or chat transcript for the handoff tool call and the next assistant's response. `transfer-update` isn't sent for every assistant handoff. See [Pass context and variables](/squads/handoff/context-and-variables) for how to verify a handoff.
 
 ### Transfer Update
 
