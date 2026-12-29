@@ -5,8 +5,13 @@ on:
   schedule:
     - cron: "0 0 * * *"
 
+concurrency:
+  group: update-openapi
+  cancel-in-progress: false
+
 jobs:
   update-openapi:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -15,22 +20,43 @@ jobs:
       - uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Update OpenAPI Spec
-        id: sync-openapi
-        uses: fern-api/sync-openapi@v4
+      - uses: actions/setup-node@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          branch: 'update-openapi-spec'
-          update_from_source: true
-          add_timestamp: true
-      - name: Enable auto-merge
+          node-version: 22.22.2
+      - name: Update and validate the public OpenAPI spec
+        id: sync-openapi
+        run: |
+          set -euo pipefail
+          spec=fern/apis/api/openapi.json
+          fern_version=$(node -p "require('./fern/fern.config.json').version")
+          npm install --prefix "$RUNNER_TEMP/vapi-fern" --no-save --no-audit --no-fund "fern-api@$fern_version"
+          git show "HEAD:$spec" > "$RUNNER_TEMP/openapi-before.json"
+          node "$RUNNER_TEMP/vapi-fern/node_modules/fern-api/cli.cjs" api update --api api
+          if git diff --quiet -- "$spec"; then
+            echo "No public OpenAPI changes."
+            exit 0
+          fi
+          node --test scripts/fern/check-openapi-sync.test.cjs
+          node scripts/fern/check-openapi-sync.cjs "$RUNNER_TEMP/openapi-before.json" "$spec"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Open the validated update and enable auto-merge
+        if: steps.sync-openapi.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          PR_NUMBER=$(gh pr list --json number,headRefName --jq '[.[] | select(.headRefName | startswith("update-openapi-spec"))] | sort_by(.number) | last | .number')
-          if [ -n "$PR_NUMBER" ] && [ "$PR_NUMBER" != "null" ]; then
-            echo "Found PR #$PR_NUMBER, enabling auto-merge"
-            gh pr merge "$PR_NUMBER" --auto --squash
-          else
-            echo "No PR found for branch starting with update-openapi-spec"
+          set -euo pipefail
+          # A new branch per run cannot inherit auto-merge from an earlier PR.
+          branch="update-openapi-spec-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git fetch origin main
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
+            echo "::error::main changed during validation. Rerun the sync from the new main."
+            exit 1
           fi
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -- fern/apis/api/openapi.json
+          git commit -m "chore: update the public OpenAPI specification"
+          commit=$(git rev-parse HEAD)
+          git push origin "HEAD:refs/heads/$branch"
+          pr=$(gh pr create --base main --head "$branch" --title "chore: update the public OpenAPI specification ($GITHUB_RUN_ID)" --body "Updates the public OpenAPI specification from its configured origin.")
+          gh pr merge "$pr" --auto --squash --match-head-commit "$commit"
