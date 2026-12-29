@@ -27,6 +27,8 @@ function changesRequiringReview(before, after) {
     const previous = previousOperations.get(operation)?.["x-fern-availability"];
     if (earlyAvailability.has(availability) && !earlyAvailability.has(previous)) {
       changes.push(`New ${availability} operation: ${operation}`);
+    } else if (availability === "alpha" && previous !== "alpha") {
+      changes.push(`Operation moved to alpha: ${operation}`);
     }
   }
 

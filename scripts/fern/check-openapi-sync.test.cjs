@@ -21,6 +21,7 @@ test("holds newly public early-availability operations and removals", () => {
     paths: {
       "/resource": { get: operation(), delete: operation(), parameters: [] },
       "/changed": { get: operation() },
+      "/downgraded": { get: operation("beta") },
     },
     components: { schemas: { Credential: {}, Retained: {} } },
   };
@@ -28,6 +29,7 @@ test("holds newly public early-availability operations and removals", () => {
     paths: {
       "/resource": { get: operation(), post: operation("alpha") },
       "/changed": { get: operation("preview") },
+      "/downgraded": { get: operation("alpha") },
       "/beta": { patch: operation("beta") },
     },
     components: { schemas: { Retained: {} } },
@@ -36,6 +38,7 @@ test("holds newly public early-availability operations and removals", () => {
     "Removed operation: DELETE /resource",
     "New alpha operation: POST /resource",
     "New preview operation: GET /changed",
+    "Operation moved to alpha: GET /downgraded",
     "New beta operation: PATCH /beta",
     "Removed schema: Credential",
   ]);
