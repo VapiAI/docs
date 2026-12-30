@@ -229,7 +229,7 @@ Vapi sends `simulation.run.started` when a simulation iteration begins. The exam
 }
 ```
 
-Vapi sends `simulation.run.ended` when the simulation iteration finishes. The example below is a voice payload. A chat payload omits `calls`, `endedReason`, and `recordingUrl`:
+Vapi sends `simulation.run.ended` when the conversation ends, before grading. To receive the final verdict, [request a run result](#receive-a-run-result). The example below is a voice payload. A chat payload omits `calls`, `endedReason`, and `recordingUrl`:
 
 ```json
 {
@@ -252,6 +252,62 @@ Vapi sends `simulation.run.ended` when the simulation iteration finishes. The ex
 ```
 
 Both chat and voice payloads include `simulationId`, `runId`, `simulationRunItemId`, `iterationNumber`, and `isSimulation`. The ended event adds `startedAt` and `endedAt`, plus `transcript` and `messages` when you include them. The call-specific fields appear for **voice simulations only**: `calls`, `endedReason`, and `recordingUrl`. The `calls` object includes `calls.listenUrl`, a WebSocket URL for monitoring the run in real time. For the complete list of `endedReason` values, see [**Call ended reasons**](/calls/call-ended-reason).
+
+## Receive a run result
+
+To gate a deployment on a simulation suite, set `resultWebhook` to `true` when you create a run. First configure your organization's [server URL](/server-url). Vapi sends a single `simulation.run.result` message there after every iteration in the request has finished. This works for voice and chat. It is off by default.
+
+The [scenario hooks](#send-webhooks-on-run-start-and-end) above describe individual conversations. In particular, `simulation.run.ended` fires before grading. You can request a run result independently of those hooks.
+
+```bash
+curl -X POST "https://api.vapi.ai/eval/simulation/run" \
+  -H "Authorization: Bearer $VAPI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "simulations": [{ "type": "simulationSuite", "simulationSuiteId": "<suite-id>" }],
+    "target": { "type": "assistant", "assistantId": "<assistant-id>" },
+    "resultWebhook": true
+  }'
+```
+
+For example, this run completed four iterations. Two passed, one failed a required check, and one timed out.
+
+```json
+{
+  "message": {
+    "type": "simulation.run.result",
+    "timestamp": 1798654955460,
+    "runId": "b7d4e2a0-6c9f-4e13-8a52-2f7c9b1d4e60",
+    "isSimulation": true,
+    "status": "failed",
+    "durationMs": 48200,
+    "itemCounts": { "total": 4, "passed": 2, "failed": 2, "canceled": 0 },
+    "failures": [
+      {
+        "simulationRunItemId": "1971cf37-9b40-4a4d-beb0-1da507e37d84",
+        "simulationId": "8f2a9c1e-3b4d-4a7e-9c2f-1d6b0a5e7f34",
+        "iterationNumber": 1,
+        "reason": "evaluation",
+        "failedEvaluationIndices": [0]
+      },
+      {
+        "simulationRunItemId": "c3e8f1a2-9d47-4b6c-8e30-5a1f2b9c7d84",
+        "simulationId": "8f2a9c1e-3b4d-4a7e-9c2f-1d6b0a5e7f34",
+        "iterationNumber": 2,
+        "reason": "timeout"
+      }
+    ],
+    "failuresTruncated": false
+  }
+}
+```
+
+- `status` is `failed` if any iteration failed, `canceled` if any iteration was canceled and none failed, and `passed` otherwise. Canceling the entire run or failing to queue it doesn't trigger a summary.
+- `itemCounts` counts each iteration separately across all suites and simulations in the request. Submit one run per suite for separate totals.
+- `durationMs` measures elapsed time from queueing through final evaluation, including time spent waiting for capacity.
+- `failures` lists up to 100 failed items in item ID order. `evaluation` identifies a failed grade. `failedEvaluationIndices` gives zero-based positions in the item's `results.evaluations` array and `failedLatencyMetrics` names failed latency checks. Only failed required checks appear. `timeout` and `infrastructure` identify recognizable time limits and interruptions. Other execution failures use `execution`. Raw errors and extracted values are omitted.
+
+Return a successful response within three seconds. Delivery is best effort. Deduplicate by `X-Idempotency-Key`. If a message is missing, check `GET /eval/simulation/run/{id}`. If `failuresTruncated` is true, page through `GET /eval/simulation/run/{id}/item`. To inspect one failure, fetch `GET /eval/simulation/run/{id}/item/{itemId}`.
 
 ## Reuse structured outputs
 
