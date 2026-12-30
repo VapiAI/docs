@@ -255,7 +255,7 @@ Both chat and voice payloads include `simulationId`, `runId`, `simulationRunItem
 
 ## Receive a run result
 
-Once result delivery is enabled for your organization, add a `simulation.run.result` hook to the run request. Vapi attempts one delivery once all iterations finish, including grading. This works for voice and chat. Without a run hook, Vapi skips the summary.
+Once result delivery is enabled for your organization, add a `simulation.run.result` hook to the run request. If the feature is disabled, requests that include the hook return HTTP 403. After all iterations finish, including grading, Vapi sends the summary in the background. This works for voice and chat. Without a run hook, Vapi skips the summary.
 
 Specify one webhook action. To use your organization's [server URL](/server-url) and its configured headers and explicit credential, set `"do": [{ "type": "webhook" }]`. Without an override, the organization must have a server URL when you submit the run. Vapi does not select an unrelated credential. To send the summary elsewhere, set `server.url` as shown below. Use a public HTTPS URL without credentials, query strings or fragments. Vapi doesn't forward organization headers or credentials to a custom destination. The run response omits the hook.
 
@@ -325,7 +325,9 @@ For example, a suite of three simulations ran twice. Three iterations passed, on
 - `durationMs` measures elapsed time from queueing through final evaluation, including time spent waiting for capacity.
 - `failures` lists up to 100 failed items in item ID order. Use `reason` in code and show `explanation` to people. Explanations number checks starting at one. `evaluation` identifies a failed grade. `failedEvaluationIndices` gives zero-based positions in the item's `results.evaluations` array and `failedLatencyMetrics` names failed latency checks. `failedLatencyIndices` identifies individual latency checks. Replay results use `failedTranscriptEvaluationIndices` for metric checks and `failedKeyValueIndices` for key values without an exact match. Each list contains up to 10 entries. Only failed required checks appear. `timeout` and `infrastructure` identify recognizable time limits and interruptions. Other execution failures use `execution`. Raw errors and extracted values are omitted.
 
-Return a successful response within three seconds. Delivery is best effort. Deduplicate using `message.type` and `message.runId` together. A custom authentication header can override `X-Idempotency-Key`. If a message is missing, check `GET /eval/simulation/run/{id}`. If `failuresTruncated` is true, a limit was reached or the details were unavailable. The counts still cover the entire run. Start with `GET /eval/simulation/run/{id}/item?status=failed&limit=100&page=1` and increment `page` to retrieve more failures. To inspect one failure, fetch `GET /eval/simulation/run/{id}/item/{itemId}`.
+Delivery is best effort. Vapi makes one attempt and ignores the organization’s retry plan. Return a 2xx response within three seconds, or sooner if your organization server has a shorter timeout. The overall deadline is six seconds including preparation. A process restart or a change in rollout access can prevent delivery.
+
+Deduplicate using `message.type` and `message.runId` together. A custom authentication header can override `X-Idempotency-Key`. If a message is missing, check `GET /eval/simulation/run/{id}`. If `failuresTruncated` is true, a limit was reached or the details were unavailable. The counts still cover the entire run. Start with `GET /eval/simulation/run/{id}/item?status=failed&limit=100&page=1` and increment `page` to retrieve more failures. To inspect one failure, fetch `GET /eval/simulation/run/{id}/item/{itemId}`.
 
 ## Reuse structured outputs
 
