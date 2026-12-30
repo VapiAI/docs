@@ -255,7 +255,9 @@ Both chat and voice payloads include `simulationId`, `runId`, `simulationRunItem
 
 ## Receive a run result
 
-To gate a deployment on a simulation suite, set `resultWebhook` to `true` when you create a run. First configure your organization's [server URL](/server-url). Vapi sends a single `simulation.run.result` message there after every iteration in the request has finished. This works for voice and chat. It is off by default.
+To gate a deployment on a simulation suite, add a `simulation.run.result` hook to the run request. Vapi sends one result after every iteration has finished, including grading. This works for voice and chat. Without a run hook, Vapi skips the summary.
+
+Specify one webhook action. To use your organization's [server URL](/server-url) and authentication, set `"do": [{ "type": "webhook" }]`. To send the summary elsewhere, set `server.url` as shown below. Use a public HTTPS URL without credentials, query strings or fragments. Vapi doesn't forward organization headers or credentials to a custom destination. The run response omits the hook.
 
 The [scenario hooks](#send-webhooks-on-run-start-and-end) above describe individual conversations. In particular, `simulation.run.ended` fires before grading. You can request a run result independently of those hooks.
 
@@ -266,11 +268,18 @@ curl -X POST "https://api.vapi.ai/eval/simulation/run" \
   -d '{
     "simulations": [{ "type": "simulationSuite", "simulationSuiteId": "<suite-id>" }],
     "target": { "type": "assistant", "assistantId": "<assistant-id>" },
-    "resultWebhook": true
+    "iterations": 2,
+    "hooks": [{
+      "on": "simulation.run.result",
+      "do": [{
+        "type": "webhook",
+        "server": { "url": "https://example.com/results" }
+      }]
+    }]
   }'
 ```
 
-For example, this run completed four iterations. Two passed, one failed a required check, and one timed out.
+For example, a suite of three simulations ran twice. Three iterations passed, one failed a required check, one timed out, and one was interrupted.
 
 ```json
 {
@@ -281,20 +290,29 @@ For example, this run completed four iterations. Two passed, one failed a requir
     "isSimulation": true,
     "status": "failed",
     "durationMs": 48200,
-    "itemCounts": { "total": 4, "passed": 2, "failed": 2, "canceled": 0 },
+    "itemCounts": { "total": 6, "passed": 3, "failed": 3, "canceled": 0 },
     "failures": [
       {
         "simulationRunItemId": "1971cf37-9b40-4a4d-beb0-1da507e37d84",
         "simulationId": "8f2a9c1e-3b4d-4a7e-9c2f-1d6b0a5e7f34",
         "iterationNumber": 1,
         "reason": "evaluation",
+        "explanation": "Required evaluation check 1 failed.",
         "failedEvaluationIndices": [0]
       },
       {
         "simulationRunItemId": "c3e8f1a2-9d47-4b6c-8e30-5a1f2b9c7d84",
         "simulationId": "8f2a9c1e-3b4d-4a7e-9c2f-1d6b0a5e7f34",
         "iterationNumber": 2,
-        "reason": "timeout"
+        "reason": "timeout",
+        "explanation": "The simulation exceeded its time limit before it could finish."
+      },
+      {
+        "simulationRunItemId": "d6033f95-c0e2-4f3f-8b50-d1fefd66a725",
+        "simulationId": "c07ab983-ae2e-4062-9eda-c7967ce68679",
+        "iterationNumber": 1,
+        "reason": "infrastructure",
+        "explanation": "Execution was interrupted or a required service was unavailable."
       }
     ],
     "failuresTruncated": false
@@ -305,7 +323,7 @@ For example, this run completed four iterations. Two passed, one failed a requir
 - `status` is `failed` if any iteration failed, `canceled` if any iteration was canceled and none failed, and `passed` otherwise. Canceling the entire run or failing to queue it doesn't trigger a summary.
 - `itemCounts` counts each iteration separately across all suites and simulations in the request. Submit one run per suite for separate totals.
 - `durationMs` measures elapsed time from queueing through final evaluation, including time spent waiting for capacity.
-- `failures` lists up to 100 failed items in item ID order. `evaluation` identifies a failed grade. `failedEvaluationIndices` gives zero-based positions in the item's `results.evaluations` array and `failedLatencyMetrics` names failed latency checks. Only failed required checks appear. `timeout` and `infrastructure` identify recognizable time limits and interruptions. Other execution failures use `execution`. Raw errors and extracted values are omitted.
+- `failures` lists up to 100 failed items in item ID order. Use `reason` in code and show `explanation` to people. Explanations number checks starting at one. `evaluation` identifies a failed grade. `failedEvaluationIndices` gives zero-based positions in the item's `results.evaluations` array and `failedLatencyMetrics` names failed latency checks. Only failed required checks appear. `timeout` and `infrastructure` identify recognizable time limits and interruptions. Other execution failures use `execution`. Raw errors and extracted values are omitted.
 
 Return a successful response within three seconds. Delivery is best effort. Deduplicate by `X-Idempotency-Key`. If a message is missing, check `GET /eval/simulation/run/{id}`. If `failuresTruncated` is true, page through `GET /eval/simulation/run/{id}/item`. To inspect one failure, fetch `GET /eval/simulation/run/{id}/item/{itemId}`.
 
