@@ -255,11 +255,11 @@ Both chat and voice payloads include `simulationId`, `runId`, `simulationRunItem
 
 ## Receive a run result
 
-To gate a deployment on a simulation suite, add a `simulation.run.result` hook to the run request. Vapi sends one result after every iteration has finished, including grading. This works for voice and chat. Without a run hook, Vapi skips the summary.
+Once result delivery is enabled for your organization, add a `simulation.run.result` hook to the run request. Vapi attempts one delivery once all iterations finish, including grading. This works for voice and chat. Without a run hook, Vapi skips the summary.
 
-Specify one webhook action. To use your organization's [server URL](/server-url) and authentication, set `"do": [{ "type": "webhook" }]`. To send the summary elsewhere, set `server.url` as shown below. Use a public HTTPS URL without credentials, query strings or fragments. Vapi doesn't forward organization headers or credentials to a custom destination. The run response omits the hook.
+Specify one webhook action. To use your organization's [server URL](/server-url) and its configured headers and explicit credential, set `"do": [{ "type": "webhook" }]`. Without an override, the organization must have a server URL when you submit the run. Vapi does not select an unrelated credential. To send the summary elsewhere, set `server.url` as shown below. Use a public HTTPS URL without credentials, query strings or fragments. Vapi doesn't forward organization headers or credentials to a custom destination. The run response omits the hook.
 
-The [scenario hooks](#send-webhooks-on-run-start-and-end) above describe individual conversations. In particular, `simulation.run.ended` fires before grading. You can request a run result independently of those hooks.
+The [scenario hooks](#send-webhooks-on-run-start-and-end) above describe individual conversations. The result hook is independent. Don't rely on the order of delivery or wait for `simulation.run.ended` before processing a result. Transcript replay can skip the conversation hooks.
 
 ```bash
 curl -X POST "https://api.vapi.ai/eval/simulation/run" \
@@ -320,12 +320,12 @@ For example, a suite of three simulations ran twice. Three iterations passed, on
 }
 ```
 
-- `status` is `failed` if any iteration failed, `canceled` if any iteration was canceled and none failed, and `passed` otherwise. Canceling the entire run or failing to queue it doesn't trigger a summary.
+- `status` is `canceled` if any iteration was canceled. Otherwise, it is `failed` if any iteration failed and `passed` if all passed. Check `itemCounts.failed` even when the status is `canceled`. Canceling the entire run or failing to queue it doesn't trigger a summary.
 - `itemCounts` counts each iteration separately across all suites and simulations in the request. Submit one run per suite for separate totals.
 - `durationMs` measures elapsed time from queueing through final evaluation, including time spent waiting for capacity.
-- `failures` lists up to 100 failed items in item ID order. Use `reason` in code and show `explanation` to people. Explanations number checks starting at one. `evaluation` identifies a failed grade. `failedEvaluationIndices` gives zero-based positions in the item's `results.evaluations` array and `failedLatencyMetrics` names failed latency checks. Only failed required checks appear. `timeout` and `infrastructure` identify recognizable time limits and interruptions. Other execution failures use `execution`. Raw errors and extracted values are omitted.
+- `failures` lists up to 100 failed items in item ID order. Use `reason` in code and show `explanation` to people. Explanations number checks starting at one. `evaluation` identifies a failed grade. `failedEvaluationIndices` gives zero-based positions in the item's `results.evaluations` array and `failedLatencyMetrics` names failed latency checks. `failedLatencyIndices` identifies individual latency checks. Replay results use `failedTranscriptEvaluationIndices` for metric checks and `failedKeyValueIndices` for key values without an exact match. Each list contains up to 10 entries. Only failed required checks appear. `timeout` and `infrastructure` identify recognizable time limits and interruptions. Other execution failures use `execution`. Raw errors and extracted values are omitted.
 
-Return a successful response within three seconds. Delivery is best effort. Deduplicate by `X-Idempotency-Key`. If a message is missing, check `GET /eval/simulation/run/{id}`. If `failuresTruncated` is true, page through `GET /eval/simulation/run/{id}/item`. To inspect one failure, fetch `GET /eval/simulation/run/{id}/item/{itemId}`.
+Return a successful response within three seconds. Delivery is best effort. Deduplicate using `message.type` and `message.runId` together. A custom authentication header can override `X-Idempotency-Key`. If a message is missing, check `GET /eval/simulation/run/{id}`. If `failuresTruncated` is true, a limit was reached or the details were unavailable. The counts still cover the entire run. Start with `GET /eval/simulation/run/{id}/item?status=failed&limit=100&page=1` and increment `page` to retrieve more failures. To inspect one failure, fetch `GET /eval/simulation/run/{id}/item/{itemId}`.
 
 ## Reuse structured outputs
 
