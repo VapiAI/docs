@@ -229,7 +229,7 @@ Vapi sends `simulation.run.started` when a simulation iteration begins. The exam
 }
 ```
 
-Vapi sends `simulation.run.ended` when the simulation iteration finishes. The example below is a voice payload. A chat payload omits `calls`, `endedReason`, and `recordingUrl`:
+Vapi sends `simulation.run.ended` when the conversation ends, before grading. To receive the final verdict, [request a run result](#receive-a-run-result). The example below is a voice payload. A chat payload omits `calls`, `endedReason`, and `recordingUrl`:
 
 ```json
 {
@@ -252,6 +252,82 @@ Vapi sends `simulation.run.ended` when the simulation iteration finishes. The ex
 ```
 
 Both chat and voice payloads include `simulationId`, `runId`, `simulationRunItemId`, `iterationNumber`, and `isSimulation`. The ended event adds `startedAt` and `endedAt`, plus `transcript` and `messages` when you include them. The call-specific fields appear for **voice simulations only**: `calls`, `endedReason`, and `recordingUrl`. The `calls` object includes `calls.listenUrl`, a WebSocket URL for monitoring the run in real time. For the complete list of `endedReason` values, see [**Call ended reasons**](/calls/call-ended-reason).
+
+## Receive a run result
+
+Once result delivery is enabled for your organization, add a `simulation.run.result` hook to the run request. If the feature is disabled, requests that include the hook return HTTP 403. After all iterations finish, including grading, Vapi sends the summary in the background. This works for voice and chat. Without a run hook, Vapi skips the summary.
+
+Specify one webhook action. To use your organization's [server URL](/server-url) and its configured headers and explicit credential, set `"do": [{ "type": "webhook" }]`. Without an override, the organization must have a server URL when you submit the run. Vapi does not select an unrelated credential. To send the summary elsewhere, set `server.url` as shown below. Use a public HTTPS URL without credentials, query strings or fragments. Vapi doesn't forward organization headers or credentials to a custom destination. The run response omits the hook.
+
+The [scenario hooks](#send-webhooks-on-run-start-and-end) above describe individual conversations. The result hook is independent. Don't rely on the order of delivery or wait for `simulation.run.ended` before processing a result. Transcript replay can skip the conversation hooks.
+
+```bash
+curl -X POST "https://api.vapi.ai/eval/simulation/run" \
+  -H "Authorization: Bearer $VAPI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "simulations": [{ "type": "simulationSuite", "simulationSuiteId": "<suite-id>" }],
+    "target": { "type": "assistant", "assistantId": "<assistant-id>" },
+    "iterations": 2,
+    "hooks": [{
+      "on": "simulation.run.result",
+      "do": [{
+        "type": "webhook",
+        "server": { "url": "https://example.com/results" }
+      }]
+    }]
+  }'
+```
+
+For example, a suite of three simulations ran twice. Three iterations passed, one failed a required check, one timed out, and one was interrupted.
+
+```json
+{
+  "message": {
+    "type": "simulation.run.result",
+    "timestamp": 1798654955460,
+    "runId": "b7d4e2a0-6c9f-4e13-8a52-2f7c9b1d4e60",
+    "isSimulation": true,
+    "status": "failed",
+    "durationMs": 48200,
+    "itemCounts": { "total": 6, "passed": 3, "failed": 3, "canceled": 0 },
+    "failures": [
+      {
+        "simulationRunItemId": "1971cf37-9b40-4a4d-beb0-1da507e37d84",
+        "simulationId": "8f2a9c1e-3b4d-4a7e-9c2f-1d6b0a5e7f34",
+        "iterationNumber": 1,
+        "reason": "evaluation",
+        "explanation": "Required evaluation check 1 failed.",
+        "failedEvaluationIndices": [0]
+      },
+      {
+        "simulationRunItemId": "c3e8f1a2-9d47-4b6c-8e30-5a1f2b9c7d84",
+        "simulationId": "8f2a9c1e-3b4d-4a7e-9c2f-1d6b0a5e7f34",
+        "iterationNumber": 2,
+        "reason": "timeout",
+        "explanation": "The simulation exceeded its time limit before it could finish."
+      },
+      {
+        "simulationRunItemId": "d6033f95-c0e2-4f3f-8b50-d1fefd66a725",
+        "simulationId": "c07ab983-ae2e-4062-9eda-c7967ce68679",
+        "iterationNumber": 1,
+        "reason": "infrastructure",
+        "explanation": "Execution was interrupted or a required service was unavailable."
+      }
+    ],
+    "failuresTruncated": false
+  }
+}
+```
+
+- `status` is `canceled` if any iteration was canceled. Otherwise, it is `failed` if any iteration failed and `passed` if all passed. Check `itemCounts.failed` even when the status is `canceled`. Canceling the entire run or failing to queue it doesn't trigger a summary.
+- `itemCounts` counts each iteration separately across all suites and simulations in the request. Submit one run per suite for separate totals.
+- `durationMs` measures elapsed time from queueing through final evaluation, including time spent waiting for capacity.
+- `failures` lists up to 100 failed items in item ID order. Use `reason` in code and show `explanation` to people. Explanations number checks starting at one. `evaluation` identifies a failed grade. `failedEvaluationIndices` gives zero-based positions in the item's `results.evaluations` array and `failedLatencyMetrics` names failed latency checks. `failedLatencyIndices` identifies individual latency checks. Replay results use `failedTranscriptEvaluationIndices` for metric checks and `failedKeyValueIndices` for key values without an exact match. Each list contains up to 10 entries. Only failed required checks appear. `timeout` and `infrastructure` identify recognizable time limits and interruptions. Other execution failures use `execution`. Raw errors and extracted values are omitted.
+
+Delivery is best effort. Vapi makes one attempt and ignores the organization’s retry plan. Return a 2xx response within three seconds, or sooner if your organization server has a shorter timeout. The overall deadline is six seconds including preparation. Static-IP destinations get up to five additional seconds for proxy negotiation. Simulation workers wait for pending deliveries during graceful shutdown. A crash or a change in rollout access can prevent delivery.
+
+Deduplicate using `message.type` and `message.runId` together. A custom authentication header can override `X-Idempotency-Key`. If a message is missing, check `GET /eval/simulation/run/{id}`. If `failuresTruncated` is true, a limit was reached or the details were unavailable. The counts still cover the entire run. Start with `GET /eval/simulation/run/{id}/item?status=failed&limit=100&page=1` and increment `page` to retrieve more failures. To inspect one failure, fetch `GET /eval/simulation/run/{id}/item/{itemId}`.
 
 ## Reuse structured outputs
 
