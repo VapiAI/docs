@@ -1,0 +1,188 @@
+name: Publish reviewed SDK
+
+on:
+  workflow_call:
+    secrets:
+      SDK_RELEASE_APP_ID:
+        required: true
+      SDK_RELEASE_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  verify:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Detect a Fern version bump
+        id: version
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import tomllib
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          def version_in(metadata):
+              return json.loads(metadata)["sdkVersion"].removeprefix("v")
+
+          previous = subprocess.check_output(
+              ["git", "show", f"{os.environ['BEFORE_SHA']}:.fern/metadata.json"]
+          )
+          before = version_in(previous)
+          version = version_in(Path(".fern/metadata.json").read_text())
+          if version == before:
+              print(f"SDK version is still {version}.")
+              raise SystemExit(0)
+
+          number = r"(?:0|[1-9][0-9]*)"
+          core = rf"{number}\.{number}\.{number}"
+          identifier = rf"(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          pattern = rf"({core})(?:-({identifier}(?:\.{identifier})*))?"
+          old = re.fullmatch(pattern, before)
+          new = re.fullmatch(pattern, version)
+          if not old or not new:
+              raise SystemExit(f"Expected SemVer without build metadata, got {before!r} and {version!r}.")
+
+          def precedence(match):
+              release = tuple(map(int, match[1].split(".")))
+              pre = match[2]
+              parts = tuple(
+                  (0, int(part)) if part.isdigit() else (1, part)
+                  for part in pre.split(".")
+              ) if pre else ()
+              return release, pre is None, parts
+
+          if precedence(new) <= precedence(old):
+              raise SystemExit(f"Expected a version increase, got {before} -> {version}.")
+          sdk = os.environ["GITHUB_REPOSITORY"].split("/")[-1]
+          package_version = version
+          if sdk in ("server-sdk-typescript", "server-sdk-php"):
+              manifest = "package.json" if sdk == "server-sdk-typescript" else "composer.json"
+              package_version = json.loads(Path(manifest).read_text())["version"]
+          elif sdk == "server-sdk-python":
+              project = tomllib.loads(Path("pyproject.toml").read_text())
+              package_version = project.get("project", {}).get("version") or project["tool"]["poetry"]["version"]
+          elif sdk == "server-sdk-ruby":
+              package_version = re.search(r'^\s*VERSION\s*=\s*"([^"]+)"',
+                                          Path("lib/vapi/version.rb").read_text(), re.M)[1]
+          elif sdk == "server-sdk-csharp":
+              project = ET.parse("src/Vapi.Net/Vapi.Net.csproj")
+              package_version = project.findtext(".//PackageVersion") or project.findtext(".//Version")
+          elif sdk == "server-sdk-go":
+              major = int(new[1].split(".")[0])
+              module = next(line.split()[1] for line in Path("go.mod").read_text().splitlines()
+                            if line.startswith("module "))
+              module_major = re.search(r"/v([2-9]|[1-9][0-9]+)$", module)
+              if (major >= 2 and (module_major is None or int(module_major[1]) != major)
+                  or major < 2 and module_major is not None):
+                  raise SystemExit(f"Tag v{version} does not match the Go module path {module}.")
+          if package_version != version:
+              raise SystemExit(f"Fern version {version} does not match package version {package_version!r}.")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              print(f"tag=v{version}", file=output)
+              print(f"prerelease={str(new[2] is not None).lower()}", file=output)
+          PY
+      - name: Wait for the merged PR and CI
+        if: steps.version.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # GitHub Actions may queue CI after this workflow has already started.
+          deadline=$((SECONDS + 900))
+          while (( SECONDS < deadline )); do
+            conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f head_sha="$GITHUB_SHA" -f event=push -f branch=main \
+              --jq '.workflow_runs[0].conclusion // ""')
+            case "$conclusion" in
+              success)
+                # A direct push to main has no merged PR with this merge commit.
+                if gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                  | jq -e --arg sha "$GITHUB_SHA" \
+                    'any(.[]; .merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha)' >/dev/null; then
+                  exit 0
+                fi
+                ;;
+              '') ;;
+              *)
+                echo "::error::Main CI finished with ${conclusion}. Rerun CI before retrying this release."
+                exit 1
+                ;;
+            esac
+            sleep 20
+          done
+          echo "::error::No successful main CI and matching merged PR were found for $GITHUB_SHA."
+          exit 1
+
+  release:
+    needs: verify
+    if: needs.verify.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Check the release commit and tags
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          if git show-ref --verify --quiet "refs/tags/${RELEASE_TAG#v}"; then
+            echo "::error::This SDK version already has an unprefixed tag."
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            tagged_commit=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+            if [[ "$tagged_commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::$RELEASE_TAG already points to a different commit."
+              exit 1
+            fi
+          fi
+      - name: Create SDK release token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.SDK_RELEASE_APP_ID }}
+          private-key: ${{ secrets.SDK_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Push tag and create GitHub Release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if ! git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            # Installation-token pushes trigger the SDK's existing registry workflow.
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              push origin "$GITHUB_SHA:refs/tags/$RELEASE_TAG"
+          fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exit 0
+          fi
+          flags=()
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${flags[@]}"
