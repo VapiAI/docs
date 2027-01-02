@@ -5,8 +5,13 @@ on:
   schedule:
     - cron: "0 0 * * *"
 
+concurrency:
+  group: update-openapi
+  cancel-in-progress: false
+
 jobs:
   update-openapi:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -15,22 +20,71 @@ jobs:
       - uses: actions/checkout@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Update OpenAPI Spec
-        id: sync-openapi
-        uses: fern-api/sync-openapi@v4
+      - uses: actions/setup-node@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          branch: 'update-openapi-spec'
-          update_from_source: true
-          add_timestamp: true
-      - name: Enable auto-merge
+          node-version: 22.22.2
+      - name: Fetch the public OpenAPI spec
+        id: sync-openapi
+        run: |
+          set -euo pipefail
+          spec=fern/apis/api/openapi.json
+          fern_version=$(node -p "require('./fern/fern.config.json').version")
+          npm install --prefix "$RUNNER_TEMP/vapi-fern" --no-save --no-audit --no-fund "fern-api@$fern_version"
+          git show "HEAD:$spec" > "$RUNNER_TEMP/openapi-before.json"
+          node "$RUNNER_TEMP/vapi-fern/node_modules/fern-api/cli.cjs" api update --api api
+          if git diff --quiet -- "$spec"; then
+            echo "No public OpenAPI changes."
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Check OpenAPI compatibility
+        id: compatibility
+        if: steps.sync-openapi.outputs.changed == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          export GOBIN="$RUNNER_TEMP/bin"
+          export PATH="$GOBIN:$PATH"
+          go install github.com/oasdiff/oasdiff@v1.37.0
+          TEST_OASDIFF=1 node --test scripts/fern/check-openapi-sync.test.cjs
+          node scripts/fern/check-openapi-sync.cjs "$RUNNER_TEMP/openapi-before.json" fern/apis/api/openapi.json > "$RUNNER_TEMP/review.md"
+      - name: Open the update and auto-merge only compatible changes
+        if: steps.sync-openapi.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHECK_RESULT: ${{ steps.compatibility.outcome }}
         run: |
-          PR_NUMBER=$(gh pr list --json number,headRefName --jq '[.[] | select(.headRefName | startswith("update-openapi-spec"))] | sort_by(.number) | last | .number')
-          if [ -n "$PR_NUMBER" ] && [ "$PR_NUMBER" != "null" ]; then
-            echo "Found PR #$PR_NUMBER, enabling auto-merge"
-            gh pr merge "$PR_NUMBER" --auto --squash
-          else
-            echo "No PR found for branch starting with update-openapi-spec"
+          set -euo pipefail
+          body="$RUNNER_TEMP/review.md"
+          if [[ ! -s "$body" ]]; then
+            printf '> [!WARNING]\n> Compatibility checks did not complete. Review manually. Auto-merge is off.\n' > "$body"
+            CHECK_RESULT=failure
           fi
+          echo >> "$body"
+          echo "[Sync run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)" >> "$body"
+          # Avoid opening the same manual review every night. Never re-arm an existing PR.
+          spec_hash=$(git hash-object fern/apis/api/openapi.json)
+          branch="update-openapi-spec-$(git rev-parse --short HEAD)-${spec_hash:0:12}"
+          existing=$(gh pr list --state open --base main --head "$branch" --json url --jq '.[0].url // empty')
+          if [[ -n "$existing" ]]; then
+            echo "Already open for this base and spec: $existing"
+            exit 0
+          fi
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -- fern/apis/api/openapi.json
+          git commit -m "chore: update the public OpenAPI specification"
+          commit=$(git rev-parse HEAD)
+          git push origin "HEAD:refs/heads/$branch"
+          pr=$(gh pr create --base main --head "$branch" --title "chore: update the public OpenAPI specification ($GITHUB_RUN_ID)" --body-file "$body")
+          if [[ "$CHECK_RESULT" != success ]]; then
+            echo "::warning::Manual review required for $pr"
+            exit 0
+          fi
+          git fetch origin main
+          if [[ "$(git rev-parse HEAD^)" != "$(git rev-parse FETCH_HEAD)" ]]; then
+            echo "::warning::main changed during validation. Leaving $pr for manual review."
+            gh pr comment "$pr" --body "The base changed during validation. Auto-merge is off. Recheck against current main."
+            exit 0
+          fi
+          gh pr merge "$pr" --auto --squash --match-head-commit "$commit"
